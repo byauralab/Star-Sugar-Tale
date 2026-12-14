@@ -51,7 +51,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#f7ebd2]">
+    <div className="relative w-screen h-[100dvh] overflow-hidden bg-[#f7ebd2]">
       {/* Isolated WebGL canvas mount so React HUD updates never tear down or re-render Three.js */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 

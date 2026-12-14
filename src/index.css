@@ -5,16 +5,32 @@
   body,
   #root {
     width: 100%;
-    height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     font-family: "Fredoka", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
     -webkit-font-smoothing: antialiased;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
     touch-action: none;
     background-color: #f7ebd2;
     color: #5c3d2e;
   }
+}
+
+/* Tactile circular touch controller buttons for mobile ARPG dual-thumb play */
+.touch-pad-btn {
+  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), filter 90ms ease;
+  touch-action: none;
+}
+
+.touch-pad-btn:active {
+  transform: scale(0.9);
+  filter: brightness(0.96);
 }
 
 .font-display {
@@ -26,43 +42,68 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Cozy cream storybook cards with blush-pink rim and warm cocoa shadow (zero backdrop-filter over WebGL) */
+/* Cozy cream storybook cards with fine blush-pink / pale-gold rim and warm cocoa shadow (zero backdrop-filter over WebGL) */
 .clay-surface {
-  background-color: rgba(255, 249, 238, 0.96);
-  border: 2.5px solid #f2c4cc;
+  background: linear-gradient(180deg, rgba(255, 252, 245, 0.96) 0%, rgba(255, 246, 235, 0.94) 100%);
+  border: 2px solid #f1cbb9;
   box-shadow:
-    0 6px 18px rgba(102, 70, 48, 0.16),
-    inset 0 0 0 2px rgba(255, 255, 255, 0.88),
-    inset 0 -3px 0 rgba(240, 214, 198, 0.55);
+    0 6px 18px rgba(108, 72, 46, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 0 0 1.5px rgba(255, 248, 236, 0.72),
+    inset 0 -3px 0 rgba(238, 211, 192, 0.45);
 }
 
 .clay-surface-soft {
-  background-color: rgba(255, 249, 239, 0.94);
-  border: 2px solid rgba(244, 218, 206, 0.95);
-  box-shadow: 0 5px 14px rgba(102, 70, 48, 0.13);
+  background: linear-gradient(180deg, rgba(255, 252, 246, 0.94) 0%, rgba(255, 245, 236, 0.91) 100%);
+  border: 2px solid #f2c8be;
+  box-shadow:
+    0 6px 16px rgba(108, 72, 46, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -2px 0 rgba(242, 212, 198, 0.45);
 }
 
+/* Double-layer glossy candy-pink button with cream-gold outer rim, top specular sheen & tactile 3D bottom depth */
 .clay-btn-primary {
-  background: linear-gradient(180deg, #f79ab2 0%, #e57091 100%);
-  border: 2px solid #fff7f3;
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #ff9ab9 0%, #f06f97 56%, #dc537e 100%);
+  border: 2.5px solid #f7e3bb;
   box-shadow:
-    0 5px 0 #b84d6c,
-    0 10px 20px rgba(196, 86, 118, 0.3);
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    0 5px 0 #b53f64,
+    0 10px 22px rgba(172, 60, 94, 0.34),
+    inset 0 2px 3px rgba(255, 255, 255, 0.58),
+    inset 0 -3px 6px rgba(168, 42, 82, 0.36);
+  text-shadow: 0 1px 2px rgba(145, 36, 70, 0.45);
+  transition: transform 130ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.clay-btn-primary::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 10%;
+  right: 10%;
+  height: 38%;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.04) 100%);
+  pointer-events: none;
 }
 
 .clay-btn-primary:hover {
   transform: translateY(-2px);
   box-shadow:
-    0 7px 0 #b84d6c,
-    0 14px 24px rgba(196, 86, 118, 0.36);
+    0 7px 0 #b53f64,
+    0 14px 26px rgba(172, 60, 94, 0.4),
+    inset 0 2px 3px rgba(255, 255, 255, 0.65),
+    inset 0 -3px 6px rgba(168, 42, 82, 0.36);
 }
 
 .clay-btn-primary:active {
   transform: translateY(3px);
   box-shadow:
-    0 2px 0 #b84d6c,
-    0 4px 10px rgba(196, 86, 118, 0.22);
+    0 2px 0 #b53f64,
+    0 4px 10px rgba(172, 60, 94, 0.25),
+    inset 0 1px 2px rgba(255, 255, 255, 0.45);
 }
 
 .clay-btn-mint {
