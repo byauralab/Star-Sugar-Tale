@@ -1702,6 +1702,37 @@ export class GameEngine {
       this.currentMap.hotAirBalloon.rotation.y = Math.sin(this.elapsed * 0.45) * 0.24;
     }
 
+    // Chapter 1: Sparkling stream UV ripple scroll, bobbing pastel bridge balloons & floating petals
+    if (this.currentMap.id === 'meadow') {
+      this.mats.waterRippleTex.offset.y -= dt * 0.16;
+      this.mats.waterRippleTex.offset.x += dt * 0.02;
+      this.mats.waterBumpTex.offset.y -= dt * 0.22;
+
+      if (this.currentMap.bridgeBalloons) {
+        const pink = this.currentMap.bridgeBalloons.getObjectByName('balloonPink');
+        const blue = this.currentMap.bridgeBalloons.getObjectByName('balloonBlue');
+        if (pink) {
+          pink.position.y = Math.sin(this.elapsed * 2.1) * 0.09;
+          pink.rotation.z = Math.sin(this.elapsed * 1.4) * 0.08;
+        }
+        if (blue) {
+          blue.position.y = Math.sin(this.elapsed * 2.3 + 1.6) * 0.08;
+          blue.rotation.z = Math.cos(this.elapsed * 1.55 + 0.8) * 0.09;
+        }
+      }
+
+      if (this.currentMap.floatingPetals.length > 0) {
+        for (let i = 0; i < this.currentMap.floatingPetals.length; i++) {
+          const p = this.currentMap.floatingPetals[i];
+          const cycle = ((this.elapsed * 0.72 + p.phase) % 6.4) - 3.2;
+          const sway = Math.sin(this.elapsed * 1.8 + p.phase) * 0.26;
+          p.mesh.position.x = p.baseX + cycle * 0.22 + sway;
+          p.mesh.position.z = p.baseZ + cycle * 0.97;
+          p.mesh.rotation.y = this.elapsed * 0.9 + p.phase;
+        }
+      }
+    }
+
     // Portal swirl animation
     for (const p of this.currentMap.portals) {
       const swirl = p.mesh.getObjectByName('portalSwirl');
@@ -2532,8 +2563,12 @@ export class GameEngine {
       this.shakeStrength = THREE.MathUtils.damp(this.shakeStrength, 0, 12, dt);
     }
 
-    const offset = 12.2 * zoom;
-    const height = 14.5 * zoom;
+    const aspect = this.camera.aspect || 1;
+    const portraitBoost = aspect < 0.9 ? THREE.MathUtils.clamp(1 + (0.9 - aspect) * 0.85, 1, 1.38) : 1.0;
+    const effectiveZoom = zoom * portraitBoost;
+
+    const offset = 12.2 * effectiveZoom;
+    const height = 14.5 * effectiveZoom;
     this.camera.position.set(
       this.cameraTarget.x + offset + shakeX,
       this.cameraTarget.y + height + shakeY,

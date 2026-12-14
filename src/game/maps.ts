@@ -3,6 +3,7 @@ import { MaterialLibrary } from './materials';
 import {
   addContactShadow,
   createBlacksmithCampProp,
+  createBridgeBalloons,
   createBuntingFence,
   createFlowerPot,
   createForestLanternPost,
@@ -53,6 +54,13 @@ export interface AmbientParticleField {
   phases: Float32Array;
 }
 
+export interface FloatingPetal {
+  mesh: THREE.Object3D;
+  baseX: number;
+  baseZ: number;
+  phase: number;
+}
+
 export interface BuiltChapterMap {
   id: ChapterId;
   root: THREE.Group;
@@ -62,6 +70,8 @@ export interface BuiltChapterMap {
   groundHeightAt: (x: number, z: number) => number;
   musicBox: MusicBoxRig | null;
   hotAirBalloon: THREE.Group | null;
+  bridgeBalloons: THREE.Group | null;
+  floatingPetals: FloatingPetal[];
   portals: MapPortal[];
   plazaFlowers: THREE.Group[];
   clouds: THREE.Group[];
@@ -286,21 +296,47 @@ function scatterMeadowFlora(root: THREE.Group, mats: MaterialLibrary, groundHeig
   stones.computeBoundingSphere();
   root.add(stones);
 
-  // 4. Instanced Cute Spotted Mushrooms (38 toadstools)
-  const mushCount = 38;
-  const stemGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.3, 8);
-  const capGeo = new THREE.SphereGeometry(0.28, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+  // 4. Instanced Cute Red-Capped White-Spotted Mushrooms (44 toadstools)
+  const mushCount = 44;
+  const stemGeo = new THREE.CylinderGeometry(0.1, 0.14, 0.3, 8);
+  const capGeo = new THREE.SphereGeometry(0.29, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.56);
   const mushStems = new THREE.InstancedMesh(stemGeo, mats.clay(0xfdf2de, 0.8), mushCount);
-  const mushCaps = new THREE.InstancedMesh(capGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 }), mushCount);
+  const mushCaps = new THREE.InstancedMesh(capGeo, mats.spottedMushroomCap(), mushCount);
   mushCaps.castShadow = true;
 
   let mIdx = 0;
+  // Hand-placed storybook spotted mushrooms peeking just outside the plaza rim (matching reference art)
+  const featureMushrooms: Array<[number, number, number]> = [
+    [-8.4, 9.6, 0.92],
+    [-9.1, 9.2, 0.65],
+    [8.2, 9.4, 0.85],
+    [6.8, -11.4, 0.96],
+    [7.4, -10.8, 0.68],
+    [-11.6, -2.6, 0.88],
+    [-4.8, 12.2, 0.82],
+    [10.2, -7.8, 0.9],
+  ];
+  featureMushrooms.forEach(([mx, mz, sc], idx) => {
+    if (mIdx >= mushCount) return;
+    const y = groundHeightAt(mx, mz);
+    dummy.position.set(mx, y + 0.15 * sc, mz);
+    dummy.rotation.set(0, idx * 1.3, 0);
+    dummy.scale.set(sc, sc, sc);
+    dummy.updateMatrix();
+    mushStems.setMatrixAt(mIdx, dummy.matrix);
+    dummy.position.set(mx, y + 0.25 * sc, mz);
+    dummy.updateMatrix();
+    mushCaps.setMatrixAt(mIdx, dummy.matrix);
+    color.setHex(0xffffff);
+    mushCaps.setColorAt(mIdx, color);
+    mIdx++;
+  });
   for (let i = 0; i < 180 && mIdx < mushCount; i++) {
     const x = (rand(i * 11 + 51) - 0.35) * 60;
     const z = (rand(i * 11 + 52) - 0.5) * 56;
     if (!validSpot(x, z)) continue;
     const y = groundHeightAt(x, z);
-    const sc = 0.7 + rand(i * 11 + 53) * 0.65;
+    const sc = 0.68 + rand(i * 11 + 53) * 0.62;
     dummy.position.set(x, y + 0.15 * sc, z);
     dummy.rotation.set(0, rand(i) * Math.PI * 2, 0);
     dummy.scale.set(sc, sc, sc);
@@ -309,7 +345,7 @@ function scatterMeadowFlora(root: THREE.Group, mats: MaterialLibrary, groundHeig
     dummy.position.set(x, y + 0.25 * sc, z);
     dummy.updateMatrix();
     mushCaps.setMatrixAt(mIdx, dummy.matrix);
-    color.setHex(i % 3 === 0 ? 0xe87b7b : i % 3 === 1 ? 0xf29ab0 : 0xeeb97c);
+    color.setHex(i % 4 === 0 ? 0xffebe6 : 0xffffff);
     mushCaps.setColorAt(mIdx, color);
     mIdx++;
   }
@@ -322,6 +358,100 @@ function scatterMeadowFlora(root: THREE.Group, mats: MaterialLibrary, groundHeig
   mushCaps.computeBoundingSphere();
   root.add(mushStems);
   root.add(mushCaps);
+
+  // 5. Plaza Border & Inner Cobblestone Seam Organic Blending (InstancedMesh grass blades, clovers & tiny daisies)
+  // Breaks the hard circular edge of the cobblestone plaza and adds cozy tufts between stone seams
+  const borderTuftCount = 156;
+  const tuftGeo = new THREE.ConeGeometry(0.18, 0.26, 5);
+  tuftGeo.translate(0, 0.12, 0);
+  const tuftMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84, metalness: 0.0 });
+  const borderTufts = new THREE.InstancedMesh(tuftGeo, tuftMat, borderTuftCount);
+  borderTufts.receiveShadow = true;
+
+  let bIdx = 0;
+  // Ringing the circular plaza perimeter (r = 10.65..12.15) to feather stone into grass
+  for (let i = 0; i < 108 && bIdx < borderTuftCount; i++) {
+    const a = (i / 108) * Math.PI * 2 + (rand(i * 17 + 3) - 0.5) * 0.09;
+    const r = 10.72 + rand(i * 17 + 7) * 1.45;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    // Skip right under the wooden bridge entry
+    if (Math.hypot(x - 6.8, z - 9.2) < 2.2) continue;
+    const sc = 0.72 + rand(i * 17 + 11) * 0.85;
+    dummy.position.set(x, 0.08, z);
+    dummy.rotation.set((rand(i * 19) - 0.5) * 0.25, rand(i * 23) * Math.PI * 2, (rand(i * 29) - 0.5) * 0.25);
+    dummy.scale.set(sc * 1.15, sc * 0.82, sc * 1.15);
+    dummy.updateMatrix();
+    borderTufts.setMatrixAt(bIdx, dummy.matrix);
+    const pick = i % 3;
+    color.setHex(pick === 0 ? 0x67a944 : pick === 1 ? 0x80bd51 : 0x57963a);
+    borderTufts.setColorAt(bIdx, color);
+    bIdx++;
+  }
+  // Sporadic cozy moss/clover sprouts nestled in inner cobblestone paver seams
+  for (let i = 0; i < 80 && bIdx < borderTuftCount; i++) {
+    const a = rand(i * 31 + 19) * Math.PI * 2;
+    const r = 5.4 + rand(i * 31 + 23) * 5.05;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    // Keep clear of the Music Box plinth & player spawn decal
+    if (Math.hypot(x, z + 4.2) < 3.6) continue;
+    if (Math.hypot(x, z - 3.8) < 2.0) continue;
+    const sc = 0.45 + rand(i * 31 + 29) * 0.48;
+    dummy.position.set(x, 0.11, z);
+    dummy.rotation.set(0, rand(i * 37) * Math.PI * 2, 0);
+    dummy.scale.set(sc * 1.25, sc * 0.56, sc * 1.25);
+    dummy.updateMatrix();
+    borderTufts.setMatrixAt(bIdx, dummy.matrix);
+    color.setHex(i % 2 === 0 ? 0x74b34d : 0x8cc65b);
+    borderTufts.setColorAt(bIdx, color);
+    bIdx++;
+  }
+  borderTufts.count = bIdx;
+  borderTufts.instanceMatrix.needsUpdate = true;
+  if (borderTufts.instanceColor) borderTufts.instanceColor.needsUpdate = true;
+  borderTufts.computeBoundingSphere();
+  root.add(borderTufts);
+
+  // Tiny white/buttercup daisies tucked directly along the plaza border & outer stone crevices (46 blossoms)
+  const seamDaisyCount = 46;
+  const seamPetalGeo = new THREE.CylinderGeometry(0.16, 0.12, 0.05, 6);
+  const seamCenterGeo = new THREE.SphereGeometry(0.065, 6, 6);
+  const seamDaisies = new THREE.InstancedMesh(seamPetalGeo, flowerMat, seamDaisyCount);
+  const seamCenters = new THREE.InstancedMesh(seamCenterGeo, centerMat, seamDaisyCount);
+
+  let dIdx = 0;
+  for (let i = 0; i < 72 && dIdx < seamDaisyCount; i++) {
+    const isInner = i % 3 === 0;
+    const a = (i / 72) * Math.PI * 2 + rand(i * 41) * 0.18;
+    const r = isInner ? 7.6 + rand(i * 43) * 2.8 : 10.85 + rand(i * 43) * 1.1;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    if (Math.hypot(x - 6.8, z - 9.2) < 2.3) continue;
+    if (Math.hypot(x, z + 4.2) < 3.7) continue;
+    const sc = 0.72 + rand(i * 47) * 0.5;
+    const y = isInner ? 0.14 : 0.11;
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, rand(i * 53) * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc, sc);
+    dummy.updateMatrix();
+    seamDaisies.setMatrixAt(dIdx, dummy.matrix);
+    dummy.position.set(x, y + 0.035 * sc, z);
+    dummy.updateMatrix();
+    seamCenters.setMatrixAt(dIdx, dummy.matrix);
+    color.setHex(i % 4 === 0 ? 0xffe478 : i % 5 === 0 ? 0xfac8d8 : 0xfffdf6);
+    seamDaisies.setColorAt(dIdx, color);
+    dIdx++;
+  }
+  seamDaisies.count = dIdx;
+  seamCenters.count = dIdx;
+  seamDaisies.instanceMatrix.needsUpdate = true;
+  if (seamDaisies.instanceColor) seamDaisies.instanceColor.needsUpdate = true;
+  seamCenters.instanceMatrix.needsUpdate = true;
+  seamDaisies.computeBoundingSphere();
+  seamCenters.computeBoundingSphere();
+  root.add(seamDaisies);
+  root.add(seamCenters);
 }
 
 /**
@@ -545,9 +675,11 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
   const plazaFlowers: THREE.Group[] = [];
   const clouds: THREE.Group[] = [];
   const cloudSeaPuffs: CloudSeaPuff[] = [];
+  const floatingPetals: FloatingPetal[] = [];
   let ambientParticles: AmbientParticleField | null = null;
   let musicBox: MusicBoxRig | null = null;
   let hotAirBalloon: THREE.Group | null = null;
+  let bridgeBalloons: THREE.Group | null = null;
   let wasdDecal: THREE.Mesh | null = null;
 
   if (chapter === 'meadow') {
@@ -570,12 +702,64 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     baseTerrain.receiveShadow = true;
     root.add(baseTerrain);
 
-    // Sparkling soda stream separating Plaza from Meadow
-    const stream = new THREE.Mesh(new THREE.PlaneGeometry(13, 95), mats.groundMats.water);
+    // Sparkling soda stream separating Plaza from Meadow with soft cream sandy shoreline, pebbles & drifting petals
+    const streamBank = new THREE.Mesh(
+      new THREE.PlaneGeometry(14.8, 96),
+      mats.clay(0xecdcbe, 0.88)
+    );
+    streamBank.rotation.x = -Math.PI / 2;
+    streamBank.rotation.z = -0.22;
+    streamBank.position.set(11.5, 0.002, 2);
+    streamBank.receiveShadow = true;
+    root.add(streamBank);
+
+    const stream = new THREE.Mesh(new THREE.PlaneGeometry(12.6, 95), mats.groundMats.water);
     stream.rotation.x = -Math.PI / 2;
     stream.rotation.z = -0.22;
-    stream.position.set(11.5, 0.015, 2);
+    stream.position.set(11.5, 0.02, 2);
+    stream.receiveShadow = true;
     root.add(stream);
+
+    // Smooth rounded river pebbles tucked along both cream shorelines & shallow edges
+    const pebbleGeo = new THREE.DodecahedronGeometry(0.46, 1);
+    pebbleGeo.scale(1.28, 0.42, 0.96);
+    const cosS = Math.cos(-0.22);
+    const sinS = Math.sin(-0.22);
+    for (let i = 0; i < 28; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const along = -26 + i * 2.15 + Math.sin(i * 3.7) * 0.6;
+      const across = side * (5.95 + (i % 3) * 0.48 - (i % 5 === 0 ? 1.1 : 0));
+      const px = 11.5 + across * cosS - along * sinS;
+      const pz = 2 + across * sinS + along * cosS;
+      if (Math.hypot(px - 10.5, pz - 11.2) < 3.6) continue;
+      const pebble = new THREE.Mesh(
+        pebbleGeo,
+        mats.clay(i % 3 === 0 ? 0xd9d1c5 : i % 3 === 1 ? 0xcac2b4 : 0xe4dbce, 0.68)
+      );
+      const sc = 0.55 + ((i * 37) % 10) * 0.095;
+      pebble.scale.setScalar(sc);
+      pebble.position.set(px, 0.05, pz);
+      pebble.rotation.y = i * 1.15;
+      pebble.receiveShadow = true;
+      pebble.castShadow = true;
+      root.add(pebble);
+    }
+
+    // Floating pastel blossom petals drifting along the shallow shimmering water
+    const petalDriftGeo = new THREE.SphereGeometry(0.14, 7, 5);
+    petalDriftGeo.scale(1.35, 0.22, 0.85);
+    const petalColors = [0xffd0df, 0xfff8ea, 0xffe49c];
+    for (let i = 0; i < 20; i++) {
+      const along = -22 + i * 2.4;
+      const across = (((i * 73) % 100) / 100 - 0.5) * 9.2;
+      const px = 11.5 + across * cosS - along * sinS;
+      const pz = 2 + across * sinS + along * cosS;
+      const petal = new THREE.Mesh(petalDriftGeo, mats.clay(petalColors[i % petalColors.length], 0.65));
+      petal.position.set(px, 0.036, pz);
+      petal.rotation.y = i * 0.9;
+      root.add(petal);
+      floatingPetals.push({ mesh: petal, baseX: px, baseZ: pz, phase: i * 1.17 });
+    }
 
     // 1. Circular Plaza paved with rounded pastel pink & cream cobblestones!
     const plaza = new THREE.Mesh(new THREE.CylinderGeometry(11.4, 11.7, 0.14, 48), mats.groundMats.plaza);
@@ -614,6 +798,7 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     // Cozy terracotta flower pots & flowering bushes tucked near the plaza rim
     const potCoords: Array<[number, number]> = [
       [-10.2, 5.2], [6.2, -9.8], [-3.4, -10.8], [9.8, 4.2],
+      [-7.8, -8.8], [5.4, 10.6],
     ];
     potCoords.forEach(([px, pz]) => {
       const pot = createFlowerPot(mats);
@@ -624,6 +809,7 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     const bushCoords: Array<[number, number, number]> = [
       [-12.2, 5.4, 1.15], [-9.2, -8.8, 1.0], [3.5, -12.4, 1.1],
       [-6.8, 11.4, 1.05], [13.2, -10.2, 1.2], [16.4, 19.5, 1.1],
+      [-11.8, -5.2, 1.08], [1.2, -13.2, 0.95], [11.6, 5.8, 1.0],
     ];
     bushCoords.forEach(([bx, bz, sc]) => {
       const b = createBlossomBush(mats, sc);
@@ -669,6 +855,11 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
         bridgeGroup.add(post);
       }
     });
+    // Two gently bobbing pastel pink & sky-blue balloons tied to the plaza-side bridge corner post
+    bridgeBalloons = createBridgeBalloons(mats);
+    bridgeBalloons.position.set(-5.0, 0.85, -2.05);
+    bridgeGroup.add(bridgeBalloons);
+
     root.add(bridgeGroup);
     walkZones.push({ type: 'circle', x: 6.8, z: 9.2, r: 3.6 });
     walkZones.push({ type: 'circle', x: 10.5, z: 11.2, r: 3.6 });
@@ -792,8 +983,8 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       clouds.push(cl);
     }
 
-    // Subtle golden sunlit sparkles hovering around the Wishing Music Box & plaza
-    ambientParticles = createAmbientParticles(mats, 'spores', 45, 0xfff0aa, 28, 0.8, 5.4, 0.65);
+    // Warm golden afternoon stardust particles floating gently in the sunlit diorama air
+    ambientParticles = createAmbientParticles(mats, 'spores', 78, 0xffe896, 36, 0.65, 5.8, 0.72);
     root.add(ambientParticles.points);
 
     return {
@@ -805,6 +996,8 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       groundHeightAt,
       musicBox,
       hotAirBalloon,
+      bridgeBalloons,
+      floatingPetals,
       portals,
       plazaFlowers,
       clouds,
@@ -936,6 +1129,8 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       groundHeightAt,
       musicBox: null,
       hotAirBalloon: null,
+      bridgeBalloons: null,
+      floatingPetals: [],
       portals,
       plazaFlowers,
       clouds,
@@ -1050,6 +1245,8 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     groundHeightAt,
     musicBox: null,
     hotAirBalloon: null,
+    bridgeBalloons: null,
+    floatingPetals: [],
     portals,
     plazaFlowers,
     clouds,

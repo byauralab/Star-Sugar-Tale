@@ -915,92 +915,128 @@ export interface MusicBoxRig {
 
 export function createMusicBoxModel(mats: MaterialLibrary): MusicBoxRig {
   const root = new THREE.Group();
-  addContactShadow(root, mats, 3.4);
+  addContactShadow(root, mats, 3.55);
 
-  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(2.65, 2.95, 0.34, 32), mats.clay(0xf7ead6, 0.78));
-  plinth.position.y = 0.17;
+  // Cream porcelain double-stepped plinth with soft warm bevel
+  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(2.68, 3.0, 0.36, 36), mats.clay(0xf7ead6, 0.78));
+  plinth.position.y = 0.18;
   plinth.receiveShadow = true;
   plinth.castShadow = true;
   root.add(plinth);
 
-  const lowerGoldRim = new THREE.Mesh(new THREE.TorusGeometry(2.68, 0.09, 10, 32), mats.gold());
+  const lowerGoldRim = new THREE.Mesh(new THREE.TorusGeometry(2.68, 0.1, 12, 36), mats.gold());
   lowerGoldRim.rotation.x = Math.PI / 2;
-  lowerGoldRim.position.y = 0.36;
+  lowerGoldRim.position.y = 0.38;
   root.add(lowerGoldRim);
 
-  const drum = new THREE.Mesh(new THREE.CylinderGeometry(2.32, 2.48, 1.32, 32), mats.clay(0xf4c3cd, 0.76));
-  drum.position.y = 1.02;
+  // Embossed rose-pink & raised-gold scrollwork drum
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(2.34, 2.52, 1.32, 36), mats.musicBoxDrum());
+  drum.position.y = 1.04;
   drum.castShadow = true;
   drum.receiveShadow = true;
   root.add(drum);
 
-  const upperGoldRim = new THREE.Mesh(new THREE.TorusGeometry(2.36, 0.13, 12, 32), mats.gold());
+  // Sculpted double brushed-gold upper bezel rims
+  const upperGoldRim = new THREE.Mesh(new THREE.TorusGeometry(2.38, 0.14, 14, 36), mats.gold());
   upperGoldRim.rotation.x = Math.PI / 2;
-  upperGoldRim.position.y = 1.68;
+  upperGoldRim.position.y = 1.7;
   upperGoldRim.castShadow = true;
   root.add(upperGoldRim);
 
+  const innerGoldLip = new THREE.Mesh(new THREE.TorusGeometry(2.14, 0.08, 10, 32), mats.brassDark());
+  innerGoldLip.rotation.x = Math.PI / 2;
+  innerGoldLip.position.y = 1.76;
+  root.add(innerGoldLip);
+
+  // Raised cream medallions with golden bezels + sculpted golden star studs around the drum
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
     const med = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.24, 0.08, 14),
-      i % 2 === 0 ? mats.clay(0xfff8eb, 0.74) : mats.gold()
+      new THREE.CylinderGeometry(0.25, 0.25, 0.09, 16),
+      mats.clay(0xfff7e8, 0.72)
     );
     med.rotation.z = Math.PI / 2;
     med.rotation.y = -a;
-    med.position.set(Math.cos(a) * 2.4, 1.02, Math.sin(a) * 2.4);
+    med.position.set(Math.cos(a) * 2.43, 1.02, Math.sin(a) * 2.43);
     root.add(med);
 
-    const frame = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.04, 8, 16), mats.gold());
+    const frame = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.045, 8, 18), mats.gold());
     frame.rotation.y = Math.PI / 2 - a;
-    frame.position.set(Math.cos(a) * 2.43, 1.02, Math.sin(a) * 2.43);
+    frame.position.set(Math.cos(a) * 2.46, 1.02, Math.sin(a) * 2.46);
     root.add(frame);
+
+    // Sculpted 3D golden star accent mid-way between medallions
+    const sa = a + Math.PI / 8;
+    const stud = new THREE.Mesh(createStarGeometry(0.14, 0.06, 0.05), mats.gold());
+    stud.position.set(Math.cos(sa) * 2.46, 1.05, Math.sin(sa) * 2.46);
+    stud.rotation.y = Math.PI / 2 - sa;
+    root.add(stud);
   }
 
-  const gearDeck = new THREE.Mesh(new THREE.CylinderGeometry(2.12, 2.12, 0.12, 28), mats.clay(0xd8b48a, 0.76));
-  gearDeck.position.y = 1.72;
-  gearDeck.receiveShadow = true;
-  root.add(gearDeck);
+  // Deep recessed warm-shadow gear basin so interlocking brass gears stand out crisply through glass!
+  const gearWellShadow = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 0.14, 32), mats.clay(0x6e4f34, 0.88));
+  gearWellShadow.position.y = 1.66;
+  gearWellShadow.receiveShadow = true;
+  root.add(gearWellShadow);
 
+  const gearPlate = new THREE.Mesh(new THREE.CylinderGeometry(1.96, 1.96, 0.06, 32), mats.brassDark());
+  gearPlate.position.y = 1.74;
+  gearPlate.receiveShadow = true;
+  root.add(gearPlate);
+
+  // 7 Multi-tier interlocking brushed-brass gears
   const gears: THREE.Mesh[] = [];
   const gearSpecs: Array<[number, number, number, number, number, boolean]> = [
-    [0, 2.15, 0, 0.92, 12, false],
-    [-0.95, 2.02, 0.62, 0.62, 10, true],
-    [0.98, 2.04, 0.56, 0.66, 10, false],
-    [-0.78, 1.98, -0.78, 0.54, 8, false],
-    [0.82, 2.28, -0.68, 0.52, 8, true],
-    [0.05, 1.94, 1.12, 0.48, 8, true],
+    [0, 2.16, 0, 0.94, 14, false],
+    [-0.96, 2.0, 0.6, 0.64, 10, true],
+    [0.98, 2.04, 0.56, 0.68, 12, false],
+    [-0.82, 1.96, -0.78, 0.56, 10, false],
+    [0.82, 2.3, -0.68, 0.54, 8, true],
+    [0.06, 1.92, 1.14, 0.5, 8, true],
+    [-0.18, 2.44, -0.34, 0.44, 8, false],
   ];
   gearSpecs.forEach(([x, y, z, r, teeth, dark]) => {
-    const g = new THREE.Mesh(createGearGeometry(r, r * 0.72, teeth, 0.16), dark ? mats.brassDark() : mats.gold());
+    const g = new THREE.Mesh(createGearGeometry(r, r * 0.72, teeth, 0.18), dark ? mats.brassDark() : mats.gold());
     g.rotation.x = Math.PI / 2;
     g.position.set(x, y, z);
     g.castShadow = true;
+    g.receiveShadow = true;
     root.add(g);
     gears.push(g);
 
-    const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, y - 1.65, 8), mats.brassDark());
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, y - 1.65, 10), mats.brassDark());
     pin.position.set(x, 1.68 + (y - 1.65) * 0.5, z);
     root.add(pin);
   });
 
-  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 2.25, 12), mats.gold());
-  spire.position.y = 2.86;
+  // Central golden spire & softly glowing sculpted 5-point star finial
+  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.145, 2.28, 14), mats.gold());
+  spire.position.y = 2.88;
   spire.castShadow = true;
   root.add(spire);
 
-  const finial = new THREE.Mesh(createStarGeometry(0.52, 0.23, 0.16), mats.gold());
-  finial.position.y = 4.18;
+  const starCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.18, 0.12, 16), mats.gold());
+  starCollar.position.y = 3.92;
+  root.add(starCollar);
+
+  const finial = new THREE.Mesh(createStarGeometry(0.56, 0.24, 0.18), mats.starFinial());
+  finial.position.y = 4.24;
   finial.castShadow = true;
   root.add(finial);
 
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(2.14, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.52), mats.glassDome());
-  dome.position.y = 1.72;
+  const starGlow = createGlowSprite(mats, 0xffe48c, 1.85, 0.46);
+  starGlow.position.y = 4.24;
+  root.add(starGlow);
+
+  // Refractive crystal glass dome with crisp glossy arc window highlight
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(2.14, 32, 22, 0, Math.PI * 2, 0, Math.PI * 0.52), mats.glassDome());
+  dome.position.y = 1.74;
   dome.renderOrder = 4;
   root.add(dome);
 
+  // Brass side wind-up handle
   const windKey = new THREE.Group();
-  windKey.position.set(2.44, 1.05, 0.25);
+  windKey.position.set(2.46, 1.05, 0.25);
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.65, 10), mats.gold());
   shaft.rotation.z = Math.PI / 2;
   windKey.add(shaft);
@@ -1013,7 +1049,7 @@ export function createMusicBoxModel(mats: MaterialLibrary): MusicBoxRig {
   });
   root.add(windKey);
 
-  const domeGlow = new THREE.PointLight(0xffe19c, 1.4, 15);
+  const domeGlow = new THREE.PointLight(0xffe19c, 1.5, 15);
   domeGlow.position.set(0, 2.8, 0);
   root.add(domeGlow);
 
@@ -1095,18 +1131,75 @@ export function createBuntingFence(mats: MaterialLibrary, length = 4.4): THREE.G
     g.add(rail);
   });
 
-  const flagColors = [0xf4a4b8, 0x9cd8ea, 0xf9de82, 0x9de0b5, 0xd4b5f0];
-  const flagCount = 5;
-  for (let i = 0; i < flagCount; i++) {
-    const u = (i + 0.5) / flagCount - 0.5;
-    const fx = u * (length * 0.86);
-    const sag = Math.cos(u * Math.PI) * 0.22;
-    const flag = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.34, 3), mats.clay(flagColors[i % flagColors.length], 0.82));
-    flag.rotation.x = Math.PI;
-    flag.position.set(fx, 0.86 - sag, 0.18);
-    flag.castShadow = true;
-    g.add(flag);
-  }
+  // Sagging catenary bunting cord & pastel triangular flags between fence posts!
+  const cordMat = mats.clay(0x9b7454, 0.85);
+  const flagColors = [0xf4a4b8, 0x9cd8ea, 0xf9de82, 0x9de0b5, 0xf7c2d0, 0xd4b5f0];
+  const spans: Array<[number, number]> = [
+    [-length * 0.48, 0],
+    [0, length * 0.48],
+  ];
+  spans.forEach(([xA, xB], sIdx) => {
+    const xm = (xA + xB) * 0.5;
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(xA, 1.04, 0.15),
+      new THREE.Vector3(xm, 0.58, 0.24),
+      new THREE.Vector3(xB, 1.04, 0.15)
+    );
+    const cord = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.018, 6, false), cordMat);
+    g.add(cord);
+
+    const flagsPerSpan = 3;
+    for (let f = 0; f < flagsPerSpan; f++) {
+      const t = (f + 0.5) / flagsPerSpan;
+      const pt = curve.getPoint(t);
+      const flag = new THREE.Mesh(
+        new THREE.ConeGeometry(0.16, 0.3, 3),
+        mats.clay(flagColors[(sIdx * 3 + f) % flagColors.length], 0.82)
+      );
+      flag.rotation.x = Math.PI;
+      flag.position.set(pt.x, pt.y - 0.15, pt.z);
+      flag.castShadow = true;
+      g.add(flag);
+    }
+  });
+
+  return g;
+}
+
+/** Two cute floating pastel balloons tied on slender strings to the wooden bridge post */
+export function createBridgeBalloons(mats: MaterialLibrary): THREE.Group {
+  const g = new THREE.Group();
+  const stringMat = mats.clay(0xf5e8d6, 0.82);
+
+  const specs: Array<{ x: number; y: number; z: number; color: number; scale: number; name: string }> = [
+    { x: -0.24, y: 1.55, z: 0.1, color: 0xf7a4bc, scale: 1.0, name: 'balloonPink' },
+    { x: 0.26, y: 1.28, z: -0.14, color: 0x9adcf2, scale: 0.88, name: 'balloonBlue' },
+  ];
+
+  specs.forEach((sp) => {
+    const bGroup = new THREE.Group();
+    bGroup.name = sp.name;
+
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(sp.x * 0.45, sp.y * 0.52, sp.z * 0.45),
+      new THREE.Vector3(sp.x, sp.y - 0.35 * sp.scale, sp.z)
+    );
+    const cord = new THREE.Mesh(new THREE.TubeGeometry(curve, 8, 0.014, 5, false), stringMat);
+    bGroup.add(cord);
+
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.36 * sp.scale, 14, 12), mats.candy(sp.color));
+    body.scale.set(0.95, 1.14, 0.95);
+    body.position.set(sp.x, sp.y, sp.z);
+    body.castShadow = true;
+    bGroup.add(body);
+
+    const knot = new THREE.Mesh(new THREE.ConeGeometry(0.06 * sp.scale, 0.09 * sp.scale, 6), mats.candy(sp.color));
+    knot.position.set(sp.x, sp.y - 0.41 * sp.scale, sp.z);
+    bGroup.add(knot);
+
+    g.add(bGroup);
+  });
 
   return g;
 }
@@ -1239,44 +1332,87 @@ export function createFlowerPot(mats: MaterialLibrary): THREE.Group {
   return g;
 }
 
+// Shared vertex-colored soft matte canopy material for lush bottom-to-top foliage gradients
+let _gradientFoliageMat: THREE.MeshStandardMaterial | null = null;
+function getGradientFoliageMaterial(): THREE.MeshStandardMaterial {
+  if (!_gradientFoliageMat) {
+    _gradientFoliageMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.83,
+      metalness: 0.04,
+    });
+  }
+  return _gradientFoliageMat;
+}
+
+function createGradientCanopySphere(
+  radius: number,
+  bottomHex: number,
+  midHex: number,
+  topHex: number
+): THREE.SphereGeometry {
+  const geo = new THREE.SphereGeometry(radius, 14, 12);
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const cBot = new THREE.Color(bottomHex);
+  const cMid = new THREE.Color(midHex);
+  const cTop = new THREE.Color(topHex);
+  const cOut = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const yNorm = THREE.MathUtils.clamp((pos.getY(i) / radius) * 0.5 + 0.5, 0, 1);
+    if (yNorm < 0.5) {
+      cOut.lerpColors(cBot, cMid, yNorm * 2);
+    } else {
+      cOut.lerpColors(cMid, cTop, (yNorm - 0.5) * 2);
+    }
+    colors[i * 3] = cOut.r;
+    colors[i * 3 + 1] = cOut.g;
+    colors[i * 3 + 2] = cOut.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
 export function createTreeProp(mats: MaterialLibrary, style: 'meadow' | 'forest' | 'clocktower', scale = 1): THREE.Group {
   const g = new THREE.Group();
   if (style === 'meadow') {
-    addContactShadow(g, mats, 1.85);
-    const trunkMat = mats.woodPainted(0x9a6946);
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.48, 1.85, 12), trunkMat);
-    trunk.position.y = 0.92;
+    addContactShadow(g, mats, 2.1);
+    const trunkMat = mats.woodPainted(0x8e5d3b);
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.56, 1.9, 12), trunkMat);
+    trunk.position.y = 0.95;
     trunk.castShadow = true;
     trunk.receiveShadow = true;
     g.add(trunk);
 
-    for (let r = 0; r < 3; r++) {
-      const a = (r / 3) * Math.PI * 2 + 0.4;
-      const root = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), trunkMat);
-      root.scale.set(1.4, 0.65, 0.8);
-      root.position.set(Math.cos(a) * 0.42, 0.14, Math.sin(a) * 0.42);
-      root.rotation.y = -a;
+    // 5 Flared organic root buttresses gripping the meadow ground
+    for (let r = 0; r < 5; r++) {
+      const a = (r / 5) * Math.PI * 2 + 0.3;
+      const root = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.24, 0.62, 8), trunkMat);
+      root.position.set(Math.cos(a) * 0.48, 0.16, Math.sin(a) * 0.48);
+      root.rotation.z = -Math.cos(a) * 0.68;
+      root.rotation.x = Math.sin(a) * 0.68;
+      root.castShadow = true;
+      root.receiveShadow = true;
       g.add(root);
     }
 
-    const deepGreen = mats.clay(0x5d9a42, 0.84);
-    const midGreen = mats.clay(0x78b84e, 0.82);
-    const sunlitGreen = mats.clay(0x9bd25e, 0.8);
-
-    const canopyPuffs: Array<[number, number, number, number, THREE.MeshStandardMaterial]> = [
-      [-0.85, 2.0, 0.48, 0.84, deepGreen],
-      [0.88, 2.02, 0.42, 0.82, deepGreen],
-      [0.05, 1.98, -0.88, 0.86, deepGreen],
-      [-0.65, 2.08, -0.58, 0.78, deepGreen],
-      [0.0, 2.38, 0.72, 0.92, midGreen],
-      [-0.74, 2.48, -0.05, 0.84, midGreen],
-      [0.74, 2.52, -0.22, 0.86, midGreen],
-      [0.0, 2.95, 0.05, 1.02, sunlitGreen],
-      [-0.36, 3.25, 0.22, 0.68, sunlitGreen],
-      [0.34, 3.18, -0.14, 0.64, sunlitGreen],
+    const foliageMat = getGradientFoliageMaterial();
+    // Bottom-deep-green -> mid-vibrant-green -> top-sunlit-yellow-green gradient puffs!
+    const canopyPuffs: Array<[number, number, number, number, number, number, number]> = [
+      [-0.86, 2.02, 0.48, 0.86, 0x3b6e2d, 0x5c9b40, 0x8cc654],
+      [0.88, 2.04, 0.42, 0.84, 0x3b6e2d, 0x5c9b40, 0x8cc654],
+      [0.05, 1.98, -0.88, 0.88, 0x3b6e2d, 0x59963e, 0x88c250],
+      [-0.65, 2.1, -0.58, 0.8, 0x3e732f, 0x62a244, 0x94cc58],
+      [0.0, 2.4, 0.72, 0.94, 0x457d34, 0x6eb048, 0xa8d860],
+      [-0.74, 2.5, -0.05, 0.86, 0x457d34, 0x6eb048, 0xa8d860],
+      [0.74, 2.54, -0.22, 0.88, 0x457d34, 0x6eb048, 0xa8d860],
+      [0.0, 2.98, 0.05, 1.04, 0x4f8c3a, 0x84c450, 0xc2e66a],
+      [-0.38, 3.28, 0.22, 0.7, 0x5a9a40, 0x90ce56, 0xc9eb70],
+      [0.36, 3.2, -0.14, 0.66, 0x5a9a40, 0x90ce56, 0xc9eb70],
     ];
-    canopyPuffs.forEach(([x, y, z, r, mat]) => {
-      const p = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 12), mat);
+    canopyPuffs.forEach(([x, y, z, r, cBot, cMid, cTop]) => {
+      const p = new THREE.Mesh(createGradientCanopySphere(r, cBot, cMid, cTop), foliageMat);
       p.scale.set(1.06, 0.86, 1.06);
       p.position.set(x, y, z);
       p.castShadow = true;
