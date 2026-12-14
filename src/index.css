@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: "Fredoka", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    touch-action: none;
+    background-color: #f7ebd2;
+    color: #5c3d2e;
+  }
+}
+
+.font-display {
+  font-family: "Fredoka", "Noto Sans SC", sans-serif;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", "Fredoka", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Cozy cream storybook cards with blush-pink rim and warm cocoa shadow (zero backdrop-filter over WebGL) */
+.clay-surface {
+  background-color: rgba(255, 249, 238, 0.96);
+  border: 2.5px solid #f2c4cc;
+  box-shadow:
+    0 6px 18px rgba(102, 70, 48, 0.16),
+    inset 0 0 0 2px rgba(255, 255, 255, 0.88),
+    inset 0 -3px 0 rgba(240, 214, 198, 0.55);
+}
+
+.clay-surface-soft {
+  background-color: rgba(255, 249, 239, 0.94);
+  border: 2px solid rgba(244, 218, 206, 0.95);
+  box-shadow: 0 5px 14px rgba(102, 70, 48, 0.13);
+}
+
+.clay-btn-primary {
+  background: linear-gradient(180deg, #f79ab2 0%, #e57091 100%);
+  border: 2px solid #fff7f3;
+  box-shadow:
+    0 5px 0 #b84d6c,
+    0 10px 20px rgba(196, 86, 118, 0.3);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.clay-btn-primary:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 7px 0 #b84d6c,
+    0 14px 24px rgba(196, 86, 118, 0.36);
+}
+
+.clay-btn-primary:active {
+  transform: translateY(3px);
+  box-shadow:
+    0 2px 0 #b84d6c,
+    0 4px 10px rgba(196, 86, 118, 0.22);
+}
+
+.clay-btn-mint {
+  background: linear-gradient(180deg, #8ed6a6 0%, #5fb882 100%);
+  border: 2px solid #f5fff7;
+  box-shadow:
+    0 4px 0 #3f8a5e,
+    0 8px 16px rgba(95, 184, 130, 0.26);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.clay-btn-mint:hover {
+  transform: translateY(-1px);
+}
+
+.clay-btn-mint:active {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 #3f8a5e;
+}
+
+.rainbow-hp-fill {
+  background: linear-gradient(90deg, #f27c98 0%, #f7b679 34%, #a9da78 68%, #7fcde8 100%);
+}
+
+@keyframes floatBob {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.animate-float-bob {
+  animation: floatBob 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-bob {
+    animation: none;
+  }
+}

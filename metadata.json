@@ -1,0 +1,6 @@
+{
+  "name": "星糖物语",
+  "description": "一款3D软黏土马卡龙风单机治愈ARPG小游戏：挥舞木勺、冲刺闪避、安抚失眠梦境小怪，找回许愿八音盒的三枚发条碎片。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
