@@ -1,5 +1,5 @@
 # 《星糖物语》 (Star Sugar Tale)
-
+https://byauralab.github.io/Star-Sugar-Tale/
 一款温暖治愈的 3D 微缩箱庭风单机 ARPG 小游戏，基于 React + Three.js + Tailwind CSS 构建，纯前端本地运行（无需配置任何 API Key，进度自动保存在浏览器 `localStorage` 中）。
 
 ## 游戏特色
