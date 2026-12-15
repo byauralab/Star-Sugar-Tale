@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEngine } from './audio';
-import { buildChapterMap, BuiltChapterMap } from './maps';
+import { buildChapterMap, BuiltChapterMap, rebuildPlazaDecorGroup } from './maps';
 import { createMaterialLibrary, MaterialLibrary } from './materials';
 import {
   createBounceMushroom,
@@ -14,21 +14,50 @@ import {
   createResonanceCrystal,
   PlayerRig,
 } from './models';
-import { CHAPTER_INFO, computePlayerStats, DIALOGUES, expRequiredForLevel, HATS, QUEST_TEXT, WEAPONS } from './storyData';
 import {
+  BADGES,
+  BLESSINGS,
+  CHAPTER_INFO,
+  CHROMATIC_BOSS_META,
+  computePlayerStats,
+  DIALOGUES,
+  expRequiredForLevel,
+  FIGURINES,
+  HATS,
+  JUKEBOX_TRACKS,
+  PLAZA_DECOR_STYLES,
+  PLAZA_SLOTS,
+  QUEST_TEXT,
+  TRAILS,
+  WEAPON_SKINS,
+  WEAPONS,
+} from './storyData';
+import {
+  BadgeId,
+  BlessingId,
   BossHudInfo,
   ChapterId,
+  ChromaticBossVariant,
   DialogueLine,
   EmoteType,
   EnemyType,
+  FigurineId,
+  GachaResult,
   GameScreen,
   HatId,
   HudSnapshot,
+  JukeboxTrackId,
   NpcId,
+  PlazaDecorStyle,
+  PlazaSlotId,
   ProjectedLabel,
   QuestNodeId,
   SaveData,
+  TowerHudState,
+  TrailId,
   WeaponId,
+  WeaponSkinId,
+  WorkshopHudState,
 } from './types';
 
 const SAVE_KEY = 'star_sugar_tale_save_v1';
@@ -64,6 +93,8 @@ interface EnemyEntity {
   telegraphMesh: THREE.Mesh;
   isBoss: boolean;
   zoneTag?: string;
+  variant?: ChromaticBossVariant;
+  chromaticRingCooldown?: number;
 }
 
 interface ProjectileEntity {
@@ -76,6 +107,22 @@ interface ProjectileEntity {
   fromPlayer: boolean;
   isSlowMoTutorial?: boolean;
   dodged?: boolean;
+  piercing?: boolean;
+  hitIds?: Set<string>;
+}
+
+interface StarMineEntity {
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  timer: number;
+  damage: number;
+}
+
+interface DelayedSlamEntity {
+  pos: THREE.Vector3;
+  timer: number;
+  damage: number;
+  radius: number;
 }
 
 interface PickupEntity {
@@ -138,7 +185,7 @@ interface FloatingText {
 
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
-  onOpenModal: (modal: 'forge' | 'wardrobe' | 'victory') => void;
+  onOpenModal: (modal: 'forge' | 'wardrobe' | 'victory' | 'gacha' | 'decor' | 'jukebox' | 'postcard') => void;
 }
 
 export class GameEngine {
@@ -235,6 +282,39 @@ export class GameEngine {
   private endlessWave = 0;
   private endlessSpawnTimer = 0;
 
+  // V1.1 Dream Tower roguelike state
+  private towerState: TowerHudState = {
+    active: false,
+    floor: 1,
+    roomType: 'combat',
+    themeName: '焦糖暖阳',
+    blessings: {},
+    pendingBlessingChoices: [],
+    restShopOpen: false,
+    restHealed: false,
+    restBoughtBlessing: false,
+  };
+  private towerFloorCleared = false;
+  private starMines: StarMineEntity[] = [];
+  private delayedSlams: DelayedSlamEntity[] = [];
+  private nextAttackGuaranteedCrit = false;
+
+  // V1.2 Passive Badge & Trail & Gacha crank state
+  private standStillTimer = 0;
+  private lazyRegenAccum = 0;
+  private trailEmitTimer = 0;
+  private gachaCrankTimer = 0;
+
+  // V1.3 Workshop Boss Rush & True Ending Celebration state
+  private workshopState: WorkshopHudState = {
+    active: false,
+    bossRushStage: 0,
+    celebrationActive: false,
+  };
+  private celebrationTimer = 0;
+  private fireworkTimer = 0;
+  private celebrationPostcardShown = false;
+
   // Dialogue & Toast state
   private activeDialogue: { lines: DialogueLine[]; index: number; onComplete?: () => void } | null = null;
   private bannerToast: { text: string; subtext?: string; accent?: string; timer: number } | null = null;
@@ -244,6 +324,7 @@ export class GameEngine {
   private bufferedAttack = 0;
   private bufferedDash = 0;
   private virtualMove = new THREE.Vector2(0, 0);
+  private lastFootstepIndex = 0;
 
   // Loop housekeeping
   private frameId = 0;
@@ -387,16 +468,40 @@ export class GameEngine {
       exp: 0,
       hp: 100,
       starSugar: 0,
+      stardustCrystals: 0,
       gearShardsHeld: [],
       gearShardsInstalled: 0,
       equippedWeapon: 'none',
       unlockedWeapons: ['none'],
+      awakenedWeapons: [],
+      equippedWeaponSkin: 'default',
+      unlockedWeaponSkins: ['default'],
       equippedHat: 'none',
       unlockedHats: ['none'],
+      equippedTrail: 'none',
+      unlockedTrails: ['none'],
+      gachaFigurines: [],
+      unlockedBadges: [],
+      equippedBadges: [],
+      plazaDecor: {
+        lamp: 'classic',
+        flowerbed: 'none',
+        bench: 'none',
+        balloons: 'none',
+        stall: 'none',
+        fountain: 'none',
+      },
+      unlockedDecorKeys: ['lamp:classic'],
+      jukeboxTrack: 'sunny',
       dashUpgraded: false,
       discoveredEnemies: [],
       defeatedCounts: {},
       endlessBestWave: 0,
+      towerBestFloor: 0,
+      totalPlaySeconds: 0,
+      workshopUnlocked: false,
+      workshopCleared: false,
+      devUnlockAll: false,
       muted: false,
     };
   }
@@ -405,8 +510,18 @@ export class GameEngine {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as SaveData;
-      if (parsed && parsed.version === 1) return parsed;
+      const parsed = JSON.parse(raw) as Partial<SaveData>;
+      if (parsed && parsed.version === 1) {
+        const fresh = this.createFreshSave();
+        return {
+          ...fresh,
+          ...parsed,
+          plazaDecor: {
+            ...fresh.plazaDecor,
+            ...(parsed.plazaDecor ?? {}),
+          },
+        };
+      }
     } catch {
       // ignore storage errors
     }
@@ -419,6 +534,22 @@ export class GameEngine {
     } catch {
       // ignore quota errors
     }
+  }
+
+  private getBlessingCount(id: BlessingId): number {
+    if (!this.towerState.active) return 0;
+    return this.towerState.blessings[id] ?? 0;
+  }
+
+  private getPlayerStats() {
+    return computePlayerStats(
+      this.save.level,
+      this.save.equippedWeapon,
+      this.save.equippedHat,
+      this.save.awakenedWeapons,
+      this.save.equippedBadges,
+      this.getBlessingCount('dg_haste')
+    );
   }
 
   public hasExistingSave(): boolean {
@@ -508,7 +639,8 @@ export class GameEngine {
   }
 
   private syncEquipmentVisuals() {
-    this.playerRig.setWeapon(this.save.equippedWeapon);
+    const awakened = this.save.awakenedWeapons.includes(this.save.equippedWeapon);
+    this.playerRig.setWeapon(this.save.equippedWeapon, this.save.equippedWeaponSkin, awakened);
     this.playerRig.setHat(this.save.equippedHat);
   }
 
@@ -529,6 +661,9 @@ export class GameEngine {
     }
     this.screen = 'playing';
     this.endlessActive = false;
+    this.towerState.active = false;
+    this.workshopState = { active: false, bossRushStage: 0, celebrationActive: false };
+    this.sound.setJukeboxTrack(this.save.jukeboxTrack);
     this.loadChapter(this.save.chapter, true);
     this.syncEquipmentVisuals();
     this.sound.setMusicState(this.save.gearShardsInstalled >= 3 ? 'celebration' : 'lullaby', this.save.gearShardsInstalled);
@@ -538,7 +673,10 @@ export class GameEngine {
   public setPaused(paused: boolean) {
     if (this.screen === 'title' || this.screen === 'victory') return;
     this.screen = paused ? 'paused' : 'playing';
-    if (paused) this.heldKeys.clear();
+    if (paused) {
+      this.heldKeys.clear();
+      this.virtualMove.set(0, 0);
+    }
     this.emitHud();
   }
 
@@ -546,6 +684,8 @@ export class GameEngine {
     this.screen = 'title';
     this.activeDialogue = null;
     this.endlessActive = false;
+    this.heldKeys.clear();
+    this.virtualMove.set(0, 0);
     this.loadChapter('meadow', false);
     this.emitHud();
   }
@@ -559,6 +699,9 @@ export class GameEngine {
   }
 
   public setVirtualJoystick(x: number, y: number) {
+    if (Math.abs(x) > 0.05 || Math.abs(y) > 0.05) {
+      this.sound.unlock();
+    }
     this.virtualMove.set(x, y);
   }
 
@@ -646,31 +789,433 @@ export class GameEngine {
   public travelToChapter(ch: ChapterId) {
     this.sound.unlock();
     this.endlessActive = false;
+    this.towerState.active = false;
+    this.towerState.pendingBlessingChoices = [];
+    this.towerState.restShopOpen = false;
+    this.workshopState = {
+      active: ch === 'workshop',
+      bossRushStage: 0,
+      celebrationActive: false,
+    };
     this.save.chapter = ch;
     this.loadChapter(ch, true);
+    this.sound.setMusicState(this.save.gearShardsInstalled >= 3 && ch === 'meadow' ? 'celebration' : 'lullaby', this.save.gearShardsInstalled);
     this.persistSave();
     this.emitHud();
   }
 
   public startEndlessMode() {
-    this.sound.unlock();
-    this.screen = 'playing';
-    this.endlessActive = true;
-    this.endlessWave = 1;
-    this.endlessSpawnTimer = 1.0;
-    this.save.chapter = 'clocktower';
-    this.loadChapter('clocktower', true);
-    this.playerPos.set(0, 0.12, 4);
-    const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
-    this.save.hp = stats.maxHp;
-    this.showBanner('无尽梦境派对 · 第 1 波', '尽情收集星糖与全怪物图鉴吧！', '#b894ff', 3.2);
-    this.sound.setMusicState('boss', 3);
-    this.spawnEndlessWave(1);
-    this.emitHud();
+    this.startDreamTower();
   }
 
   public closeVictoryAndContinue() {
     this.screen = 'playing';
+    this.workshopState.celebrationActive = false;
+    this.emitHud();
+  }
+
+  // ==================== V1.1 DREAM TOWER ROGUELIKE API ====================
+
+  public startDreamTower() {
+    this.sound.unlock();
+    if (this.save.equippedWeapon === 'none') {
+      if (!this.save.unlockedWeapons.includes('spoon')) this.save.unlockedWeapons.push('spoon');
+      this.save.equippedWeapon = 'spoon';
+      this.syncEquipmentVisuals();
+    }
+    this.screen = 'playing';
+    this.endlessActive = false;
+    this.workshopState = { active: false, bossRushStage: 0, celebrationActive: false };
+    this.towerState = {
+      active: true,
+      floor: 1,
+      roomType: 'combat',
+      themeName: '焦糖暖阳',
+      blessings: {},
+      pendingBlessingChoices: [],
+      restShopOpen: false,
+      restHealed: false,
+      restBoughtBlessing: false,
+    };
+    const stats = this.getPlayerStats();
+    this.save.hp = stats.maxHp;
+    this.loadTowerFloor(1);
+    this.emitHud();
+  }
+
+  public exitDreamTower() {
+    this.towerState.active = false;
+    this.towerState.pendingBlessingChoices = [];
+    this.towerState.restShopOpen = false;
+    this.travelToChapter('meadow');
+  }
+
+  private loadTowerFloor(floor: number) {
+    this.towerState.floor = floor;
+    this.towerState.pendingBlessingChoices = [];
+    this.towerState.restShopOpen = false;
+    this.towerState.restHealed = false;
+    this.towerState.restBoughtBlessing = false;
+    this.towerFloorCleared = false;
+
+    const cyclePos = ((floor - 1) % 5) + 1;
+    this.towerState.roomType = cyclePos === 4 ? 'rest' : cyclePos === 5 ? 'boss' : 'combat';
+
+    // Reuse the 3 chapter arenas cleanly per floor
+    const arenaOrder: ChapterId[] = ['meadow', 'forest', 'clocktower'];
+    const arenaChapter = arenaOrder[(floor - 1) % arenaOrder.length];
+    this.loadChapter(arenaChapter, false);
+
+    // Clear story NPCs/barriers/crystals for pure arena floor combat
+    this.clearDynamicEntities();
+
+    // Place player cleanly in each arena's circular center
+    if (arenaChapter === 'meadow') {
+      this.playerPos.set(0, 0.12, 4.6);
+    } else if (arenaChapter === 'forest') {
+      this.playerPos.set(18, 0.1, -5.5);
+    } else {
+      this.playerPos.set(0, 0.12, 5.2);
+    }
+    this.playerRig.root.position.copy(this.playerPos);
+    this.cameraTarget.copy(this.playerPos);
+
+    // Randomize per-floor macaron color palette & lighting tone!
+    const themes = [
+      { name: '焦糖暖阳', sky: 0xf6ebd2, key: 0xffd794, hemi: 0xfff0cc, rim: 0xffb38a },
+      { name: '薄荷晨雾', sky: 0xd6f2ea, key: 0xe2f7e8, hemi: 0xd8faf0, rim: 0x8ef0d4 },
+      { name: '莓果暮光', sky: 0xf4dce8, key: 0xffc4dc, hemi: 0xffe0ee, rim: 0xd4a6ff },
+      { name: '极光星海', sky: 0x3b356e, key: 0xaad8ff, hemi: 0xc8b8ff, rim: 0x8ef2dc },
+      { name: '奶油桃红', sky: 0xfce6dc, key: 0xffd1ba, hemi: 0xfff2e8, rim: 0xffa6c4 },
+    ];
+    const theme = themes[(floor * 3 + Math.floor(floor / 5)) % themes.length];
+    this.towerState.themeName = theme.name;
+    this.scene.background = new THREE.Color(theme.sky);
+    this.scene.fog = new THREE.Fog(theme.sky, 58, 165);
+    this.keyLight.color.setHex(theme.key);
+    this.hemiLight.color.setHex(theme.hemi);
+    this.rimLight.color.setHex(theme.rim);
+
+    const centerX = arenaChapter === 'forest' ? 18 : 0;
+    const centerZ = arenaChapter === 'forest' ? -10 : arenaChapter === 'clocktower' ? -1 : 0;
+
+    if (this.towerState.roomType === 'rest') {
+      this.towerState.restShopOpen = true;
+      this.spawnNpc('tuantuan', '星糖补给员团团', centerX, centerZ - 1.5, 0);
+      this.sound.setMusicState('lullaby', 3);
+      this.showBanner(`无尽梦境塔 · 第 ${floor} 层（休息室）`, '整备回血或选购额外祝福，准备迎战守层异色 Boss！', '#86e3ce', 3.4);
+      this.emitHud();
+      return;
+    }
+
+    const tierScale = 1 + Math.floor((floor - 1) / 5) * 0.45 + ((floor - 1) % 5) * 0.08;
+
+    if (this.towerState.roomType === 'boss') {
+      const variants: ChromaticBossVariant[] = ['caramel_jelly', 'midnight_bear', 'aurora_whale'];
+      const variant = variants[(Math.floor(floor / 5) - 1) % variants.length];
+      const meta = CHROMATIC_BOSS_META[variant];
+      const boss = this.spawnEnemy(meta.baseType, centerX, centerZ - 3.2, 'tower_boss', variant, tierScale);
+      boss.chromaticRingCooldown = 3.2;
+      this.sound.setMusicState('boss', 3);
+      this.showBanner(`梦境塔第 ${floor} 层 · ${meta.name}`, meta.subtitle, '#ff8cb7', 3.8);
+    } else {
+      const pool: EnemyType[] = ['slime', 'mushroom', 'shellbug', 'bat'];
+      const count = 4 + Math.min(6, Math.floor(floor / 2));
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * Math.PI * 2 + floor * 0.4;
+        const r = 6.2 + (i % 2) * 1.8;
+        const t = pool[(i + floor) % pool.length];
+        this.spawnEnemy(t, centerX + Math.cos(a) * r, centerZ + Math.sin(a) * r, 'tower_mob', undefined, tierScale);
+      }
+      this.sound.setMusicState('boss', 2);
+      this.showBanner(`无尽梦境塔 · 第 ${floor} 层（${theme.name}）`, `清空全部 ${count} 只梦境小怪后领取 3 选 1 祝福！`, '#c496ff', 3.0);
+    }
+    this.emitHud();
+  }
+
+  private rollThreeBlessings(): BlessingId[] {
+    const all = Object.keys(BLESSINGS) as BlessingId[];
+    const copy = [...all];
+    const picked: BlessingId[] = [];
+    while (picked.length < 3 && copy.length > 0) {
+      const idx = Math.floor(Math.random() * copy.length);
+      picked.push(copy.splice(idx, 1)[0]);
+    }
+    return picked;
+  }
+
+  public selectTowerBlessing(id: BlessingId) {
+    if (!this.towerState.active) return;
+    this.towerState.blessings[id] = (this.towerState.blessings[id] ?? 0) + 1;
+    this.towerState.pendingBlessingChoices = [];
+    this.sound.playBlessingPick();
+    const def = BLESSINGS[id];
+    this.showBanner(`获得祝福：${def.name}`, def.desc, def.accentColor, 2.6);
+    this.loadTowerFloor(this.towerState.floor + 1);
+    this.emitHud();
+  }
+
+  public towerRestHeal(): boolean {
+    if (!this.towerState.restShopOpen || this.towerState.restHealed) return false;
+    if (this.save.starSugar < 30) return false;
+    this.save.starSugar -= 30;
+    this.towerState.restHealed = true;
+    const stats = this.getPlayerStats();
+    this.save.hp = stats.maxHp;
+    this.sound.playHeal();
+    this.spawnParticles(this.playerPos, 20, 0x9cf0b8, 5.2, 1.15);
+    this.persistSave();
+    this.emitHud();
+    return true;
+  }
+
+  public towerRestBuyBlessing(): boolean {
+    if (!this.towerState.restShopOpen || this.towerState.restBoughtBlessing) return false;
+    if (this.save.starSugar < 50) return false;
+    this.save.starSugar -= 50;
+    this.towerState.restBoughtBlessing = true;
+    const all = Object.keys(BLESSINGS) as BlessingId[];
+    const chosen = all[Math.floor(Math.random() * all.length)];
+    this.towerState.blessings[chosen] = (this.towerState.blessings[chosen] ?? 0) + 1;
+    this.sound.playBlessingPick();
+    this.showBanner(`购入祝福：${BLESSINGS[chosen].name}`, BLESSINGS[chosen].desc, BLESSINGS[chosen].accentColor, 3.0);
+    this.persistSave();
+    this.emitHud();
+    return true;
+  }
+
+  public towerRestProceed() {
+    if (!this.towerState.active) return;
+    this.towerState.restShopOpen = false;
+    this.loadTowerFloor(this.towerState.floor + 1);
+  }
+
+  // ==================== V1.2 GACHA, DIY DECOR, AWAKENING & BADGES API ====================
+
+  public rollGacha(): GachaResult | null {
+    this.sound.unlock();
+    if (this.save.starSugar < 100) return null;
+    this.save.starSugar -= 100;
+    this.gachaCrankTimer = 0.85;
+    this.sound.playGachaSpin();
+
+    // Build complete prize catalog
+    type PrizeEntry = { kind: 'hat' | 'skin' | 'trail' | 'figurine'; id: string; name: string; subtitle: string; accentColor: string; owned: boolean };
+    const pool: PrizeEntry[] = [
+      ...(['catears', 'bow', 'crown', 'starclip'] as HatId[]).map((id) => ({
+        kind: 'hat' as const,
+        id,
+        name: HATS[id].name,
+        subtitle: HATS[id].subtitle,
+        accentColor: HATS[id].accentColor,
+        owned: this.save.unlockedHats.includes(id),
+      })),
+      ...(['sakura', 'mint_crystal', 'aurora_gold'] as WeaponSkinId[]).map((id) => ({
+        kind: 'skin' as const,
+        id,
+        name: `武器涂装 · ${WEAPON_SKINS[id].name}`,
+        subtitle: WEAPON_SKINS[id].subtitle,
+        accentColor: WEAPON_SKINS[id].accentColor,
+        owned: this.save.unlockedWeaponSkins.includes(id),
+      })),
+      ...(['gold_stardust', 'sakura_petals', 'aurora_bubbles'] as TrailId[]).map((id) => ({
+        kind: 'trail' as const,
+        id,
+        name: `星尘拖尾 · ${TRAILS[id].name}`,
+        subtitle: TRAILS[id].subtitle,
+        accentColor: TRAILS[id].accentColor,
+        owned: this.save.unlockedTrails.includes(id),
+      })),
+      ...FIGURINES.map((f) => ({
+        kind: 'figurine' as const,
+        id: f.id,
+        name: f.name,
+        subtitle: f.subtitle,
+        accentColor: f.accentColor,
+        owned: this.save.gachaFigurines.includes(f.id),
+      })),
+    ];
+
+    // Gentle pity weighting toward unowned collectibles (78% chance if any unowned exist)
+    const unowned = pool.filter((p) => !p.owned);
+    const chosen =
+      unowned.length > 0 && Math.random() < 0.78
+        ? unowned[Math.floor(Math.random() * unowned.length)]
+        : pool[Math.floor(Math.random() * pool.length)];
+
+    window.setTimeout(() => {
+      this.sound.playGachaReveal();
+      if (this.currentMap.gachaMachine) {
+        this.spawnParticles(this.currentMap.gachaMachine.position.clone().add(new THREE.Vector3(0, 1.5, 0)), 22, 0xffa6d0, 5.5, 1.1);
+      }
+    }, 450);
+
+    let result: GachaResult;
+    if (!chosen.owned) {
+      if (chosen.kind === 'hat') {
+        this.save.unlockedHats.push(chosen.id as HatId);
+        this.save.equippedHat = chosen.id as HatId;
+      } else if (chosen.kind === 'skin') {
+        this.save.unlockedWeaponSkins.push(chosen.id as WeaponSkinId);
+        this.save.equippedWeaponSkin = chosen.id as WeaponSkinId;
+      } else if (chosen.kind === 'trail') {
+        this.save.unlockedTrails.push(chosen.id as TrailId);
+        this.save.equippedTrail = chosen.id as TrailId;
+      } else {
+        this.save.gachaFigurines.push(chosen.id as FigurineId);
+      }
+      this.syncEquipmentVisuals();
+      result = {
+        kind: chosen.kind,
+        id: chosen.id,
+        name: chosen.name,
+        subtitle: chosen.subtitle,
+        accentColor: chosen.accentColor,
+        isNew: true,
+      };
+    } else {
+      this.save.starSugar += 45;
+      this.save.stardustCrystals += 1;
+      result = {
+        kind: 'duplicate',
+        id: chosen.id,
+        name: chosen.name,
+        subtitle: '重复盲盒已自动转化为星糖与星尘结晶！',
+        accentColor: chosen.accentColor,
+        isNew: false,
+        refundSugar: 45,
+        refundCrystals: 1,
+      };
+    }
+
+    this.persistSave();
+    this.emitHud();
+    return result;
+  }
+
+  public equipWeaponSkin(id: WeaponSkinId) {
+    if (!this.save.unlockedWeaponSkins.includes(id)) return;
+    this.save.equippedWeaponSkin = id;
+    this.syncEquipmentVisuals();
+    this.sound.playPickup();
+    this.persistSave();
+    this.emitHud();
+  }
+
+  public equipTrail(id: TrailId) {
+    if (!this.save.unlockedTrails.includes(id)) return;
+    this.save.equippedTrail = id;
+    this.sound.playPickup();
+    this.persistSave();
+    this.emitHud();
+  }
+
+  public setPlazaDecor(slot: PlazaSlotId, style: PlazaDecorStyle): boolean {
+    const key = `${slot}:${style}`;
+    const styleDef = PLAZA_DECOR_STYLES.find((s) => s.id === style);
+    if (!styleDef) return false;
+
+    if (style !== 'none' && !this.save.unlockedDecorKeys.includes(key)) {
+      if (this.save.starSugar < styleDef.cost) return false;
+      this.save.starSugar -= styleDef.cost;
+      this.save.unlockedDecorKeys.push(key);
+    }
+
+    this.save.plazaDecor[slot] = style;
+    if (this.currentMap.id === 'meadow' && this.currentMap.plazaDecorGroup) {
+      this.currentMap.plazaLampLights = rebuildPlazaDecorGroup(this.currentMap.plazaDecorGroup, this.save.plazaDecor, this.mats);
+      const slotInfo = PLAZA_SLOTS.find((s) => s.id === slot);
+      if (slotInfo) {
+        this.spawnParticles(new THREE.Vector3(slotInfo.x, 0.8, slotInfo.z), 20, 0xffe27a, 5.2, 1.15);
+      }
+    }
+    this.sound.playLevelUp();
+    this.persistSave();
+    this.emitHud();
+    return true;
+  }
+
+  public awakenWeapon(id: WeaponId): boolean {
+    const def = WEAPONS[id];
+    if (!def || !def.awakenCostCrystals || !def.awakenedName) return false;
+    if (!this.save.unlockedWeapons.includes(id)) return false;
+    if (this.save.awakenedWeapons.includes(id)) return false;
+    if (this.save.stardustCrystals < def.awakenCostCrystals) return false;
+
+    this.save.stardustCrystals -= def.awakenCostCrystals;
+    this.save.awakenedWeapons.push(id);
+    this.save.equippedWeapon = id;
+    this.syncEquipmentVisuals();
+    this.sound.playGearChime();
+    this.spawnParticles(this.playerPos, 28, 0xffe066, 6.2, 1.35);
+    this.showBanner(`武器觉醒：${def.awakenedName}！`, def.awakenedDesc, '#ffd452', 4.2);
+    this.persistSave();
+    this.emitHud();
+    return true;
+  }
+
+  public buyOrToggleBadge(id: BadgeId): boolean {
+    const def = BADGES[id];
+    if (!def) return false;
+    if (!this.save.unlockedBadges.includes(id)) {
+      if (this.save.starSugar < def.cost) return false;
+      this.save.starSugar -= def.cost;
+      this.save.unlockedBadges.push(id);
+      if (this.save.equippedBadges.length < 3) {
+        this.save.equippedBadges.push(id);
+      }
+      this.sound.playLevelUp();
+      this.showBanner(`已解锁徽章：${def.name}`, def.desc, def.accentColor, 3.0);
+    } else if (this.save.equippedBadges.includes(id)) {
+      this.save.equippedBadges = this.save.equippedBadges.filter((b) => b !== id);
+      this.sound.playPickup();
+    } else {
+      if (this.save.equippedBadges.length >= 3) {
+        this.save.equippedBadges.shift();
+      }
+      this.save.equippedBadges.push(id);
+      this.sound.playPickup();
+    }
+    this.persistSave();
+    this.emitHud();
+    return true;
+  }
+
+  // ==================== V1.3 JUKEBOX & DEV TEST UNLOCK API ====================
+
+  public setJukeboxTrack(track: JukeboxTrackId) {
+    this.sound.unlock();
+    this.save.jukeboxTrack = track;
+    this.sound.setJukeboxTrack(track);
+    this.sound.playPickup();
+    const meta = JUKEBOX_TRACKS.find((t) => t.id === track);
+    if (meta) {
+      this.showBanner(`八音盒切歌：${meta.name}`, meta.weatherLabel, meta.accentColor, 2.8);
+    }
+    this.persistSave();
+    this.emitHud();
+  }
+
+  public toggleDevUnlock() {
+    this.sound.unlock();
+    this.save.devUnlockAll = true;
+    this.save.workshopUnlocked = true;
+    if (this.save.equippedWeapon === 'none') {
+      if (!this.save.unlockedWeapons.includes('spoon')) this.save.unlockedWeapons.push('spoon');
+      this.save.equippedWeapon = 'spoon';
+    }
+    this.save.starSugar = Math.max(this.save.starSugar, 600);
+    this.save.stardustCrystals = Math.max(this.save.stardustCrystals, 20);
+    if (this.save.level < 4) {
+      this.save.level = 4;
+      const stats = this.getPlayerStats();
+      this.save.hp = stats.maxHp;
+    }
+    this.syncEquipmentVisuals();
+    this.updateMeadowPortalWalls();
+    this.sound.playLevelUp();
+    this.showBanner('开发者测试模式已开启！', '已解锁梦境塔、星糖工坊并补给星糖与星尘结晶', '#ffd452', 3.6);
+    this.persistSave();
     this.emitHud();
   }
 
@@ -686,6 +1231,8 @@ export class GameEngine {
     this.crystals = [];
     this.bounceMushroom = null;
     this.floatingTexts = [];
+    this.starMines = [];
+    this.delayedSlams = [];
     this.meadowWaveSpawned = false;
     this.slopeWaveSpawned = false;
     this.jellyBossTriggered = false;
@@ -722,6 +1269,17 @@ export class GameEngine {
       this.rimLight.color.setHex(0xa8e0d2);
       this.rimLight.intensity = 0.45;
       this.scene.environmentIntensity = 0.48;
+    } else if (chapter === 'workshop') {
+      this.scene.background = new THREE.Color(info.skyColor);
+      this.scene.fog = new THREE.FogExp2(info.fogColor, 0.015);
+      this.keyLight.color.setHex(0xffd996);
+      this.keyLight.intensity = 1.65;
+      this.hemiLight.color.setHex(0xffecd0);
+      this.hemiLight.groundColor.setHex(0x63442e);
+      this.hemiLight.intensity = 0.85;
+      this.rimLight.color.setHex(0xffa8d0);
+      this.rimLight.intensity = 0.55;
+      this.scene.environmentIntensity = 0.52;
     } else {
       // Chapter 3: Twilight lavender-to-starry-blue sky + moonlit blue-violet key + warm gold center
       this.scene.background = this.mats.twilightSkyTex;
@@ -738,6 +1296,8 @@ export class GameEngine {
 
     this.currentMap = buildChapterMap(chapter, this.mats);
     this.mapGroup.add(this.currentMap.root);
+    this.sound.setChapter(chapter);
+    this.virtualMove.set(0, 0);
     this.playerPos.copy(this.currentMap.spawnPos);
     this.playerVel.set(0, 0, 0);
     this.playerRig.root.position.copy(this.playerPos);
@@ -785,6 +1345,9 @@ export class GameEngine {
         this.slopeWaveSpawned = true;
       }
 
+      if (this.currentMap.plazaDecorGroup) {
+        this.currentMap.plazaLampLights = rebuildPlazaDecorGroup(this.currentMap.plazaDecorGroup, this.save.plazaDecor, this.mats);
+      }
       this.updateMeadowPortalWalls();
     } else if (chapter === 'forest') {
       this.spawnNpc('blacksmith', '铁匠大叔', 0, 1.5, -0.5);
@@ -798,10 +1361,13 @@ export class GameEngine {
         this.spawnEnemy('shellbug', -8, 6, 'forest_roam');
         this.spawnEnemy('bat', 9, -4, 'forest_roam');
       }
+    } else if (chapter === 'workshop') {
+      this.workshopState = { active: true, bossRushStage: 0, celebrationActive: false };
+      this.spawnNpc('clockwork_sprite', '发条小精灵', 0, -2.0, 0);
     } else if (chapter === 'clocktower') {
       this.spawnNpc('tailor', '裁缝小兔', -4.2, 16.5, 0.7);
       // Spawn 3 Resonance Crystals around the clock dial for Cloud Whale encounter
-      if (!this.endlessActive && this.save.gearShardsInstalled < 3 && !this.save.gearShardsHeld.includes(3)) {
+      if (!this.endlessActive && !this.towerState.active && this.save.gearShardsInstalled < 3 && !this.save.gearShardsHeld.includes(3)) {
         for (let i = 0; i < 3; i++) {
           const a = (i / 3) * Math.PI * 2 - Math.PI / 2;
           const cx = Math.cos(a) * 9.5;
@@ -827,12 +1393,20 @@ export class GameEngine {
 
   private updateMeadowPortalWalls() {
     if (!this.currentMap || this.currentMap.id !== 'meadow') return;
+    const towerOpen = this.save.gearShardsInstalled >= 3 || this.save.devUnlockAll;
+    const workshopOpen = this.save.towerBestFloor >= 15 || this.save.workshopUnlocked || this.save.devUnlockAll;
     for (const p of this.currentMap.portals) {
       if (p.id === 'to_forest' && p.fogWall) {
-        p.fogWall.visible = this.save.gearShardsInstalled < 1;
+        p.fogWall.visible = this.save.gearShardsInstalled < 1 && !this.save.devUnlockAll;
       }
       if (p.id === 'to_clocktower' && p.fogWall) {
-        p.fogWall.visible = this.save.gearShardsInstalled < 2;
+        p.fogWall.visible = this.save.gearShardsInstalled < 2 && !this.save.devUnlockAll;
+      }
+      if (p.id === 'to_tower' && p.fogWall) {
+        p.fogWall.visible = !towerOpen;
+      }
+      if (p.id === 'to_workshop' && p.fogWall) {
+        p.fogWall.visible = !workshopOpen;
       }
     }
   }
@@ -846,8 +1420,15 @@ export class GameEngine {
     this.npcs.push({ id, name, mesh, pos: new THREE.Vector3(x, y, z), facing, emote: null, emoteTimer: 0 });
   }
 
-  private spawnEnemy(type: EnemyType, x: number, z: number, zoneTag?: string): EnemyEntity {
-    const mesh = createEnemyModel(type, this.mats);
+  private spawnEnemy(
+    type: EnemyType,
+    x: number,
+    z: number,
+    zoneTag?: string,
+    variant?: ChromaticBossVariant,
+    statScale = 1
+  ): EnemyEntity {
+    const mesh = createEnemyModel(type, this.mats, variant);
     const y = this.currentMap.groundHeightAt(x, z) + 0.08;
     mesh.position.set(x, y, z);
     this.dynamicGroup.add(mesh);
@@ -860,7 +1441,7 @@ export class GameEngine {
     const telegraphMesh = new THREE.Mesh(
       new THREE.RingGeometry(0.4, 2.2, 24),
       new THREE.MeshBasicMaterial({
-        color: type === 'boss_whale' ? 0xb59cff : 0xff7aa8,
+        color: variant ? CHROMATIC_BOSS_META[variant].bulletColor : type === 'boss_whale' ? 0xb59cff : 0xff7aa8,
         transparent: true,
         opacity: 0,
         side: THREE.DoubleSide,
@@ -881,7 +1462,7 @@ export class GameEngine {
       boss_whale: { hp: 480, atk: 14, r: 2.3, exp: 240, sugar: 75, boss: true, phases: 3 },
     };
     const c = cfg[type];
-    const waveScale = this.endlessActive ? 1 + (this.endlessWave - 1) * 0.22 : 1;
+    const waveScale = (this.endlessActive ? 1 + (this.endlessWave - 1) * 0.22 : 1) * statScale;
 
     const e: EnemyEntity = {
       id: `en_${this.nextId++}`,
@@ -907,6 +1488,7 @@ export class GameEngine {
       telegraphMesh,
       isBoss: c.boss,
       zoneTag,
+      variant,
     };
     this.enemies.push(e);
     return e;
@@ -963,6 +1545,7 @@ export class GameEngine {
   private startDialogue(lines: DialogueLine[], onComplete?: () => void) {
     this.activeDialogue = { lines, index: 0, onComplete };
     this.heldKeys.clear();
+    this.virtualMove.set(0, 0);
     this.applyDialogueEmote(lines[0]);
     this.sound.playDialogueBlip(640);
     this.emitHud();
@@ -982,17 +1565,41 @@ export class GameEngine {
     }
   }
 
-  private getNearestInteractable(): { kind: 'npc'; npc: NpcEntity } | { kind: 'portal'; portal: BuiltChapterMap['portals'][number] } | null {
+  private getNearestInteractable():
+    | { kind: 'npc'; npc: NpcEntity }
+    | { kind: 'portal'; portal: BuiltChapterMap['portals'][number] }
+    | { kind: 'gacha' }
+    | { kind: 'jukebox' }
+    | null {
     for (const npc of this.npcs) {
       if (npc.pos.distanceTo(this.playerPos) < 2.9) {
         return { kind: 'npc', npc };
       }
     }
-    for (const portal of this.currentMap.portals) {
-      if (Math.hypot(portal.x - this.playerPos.x, portal.z - this.playerPos.z) < 2.9) {
-        if (portal.id === 'to_forest' && this.save.gearShardsInstalled < 1) continue;
-        if (portal.id === 'to_clocktower' && this.save.gearShardsInstalled < 2) continue;
-        return { kind: 'portal', portal };
+    if (!this.towerState.active) {
+      for (const portal of this.currentMap.portals) {
+        if (Math.hypot(portal.x - this.playerPos.x, portal.z - this.playerPos.z) < 2.9) {
+          if (portal.id === 'to_forest' && this.save.gearShardsInstalled < 1 && !this.save.devUnlockAll) continue;
+          if (portal.id === 'to_clocktower' && this.save.gearShardsInstalled < 2 && !this.save.devUnlockAll) continue;
+          if (portal.id === 'to_tower' && this.save.gearShardsInstalled < 3 && !this.save.devUnlockAll) continue;
+          if (
+            portal.id === 'to_workshop' &&
+            this.save.towerBestFloor < 15 &&
+            !this.save.workshopUnlocked &&
+            !this.save.devUnlockAll
+          ) {
+            continue;
+          }
+          return { kind: 'portal', portal };
+        }
+      }
+      if (this.currentMap.id === 'meadow' && !this.workshopState.celebrationActive) {
+        if (Math.hypot(-5.8 - this.playerPos.x, 3.2 - this.playerPos.z) < 2.8) {
+          return { kind: 'gacha' };
+        }
+        if (Math.hypot(0 - this.playerPos.x, -4.2 - this.playerPos.z) < 4.2) {
+          return { kind: 'jukebox' };
+        }
       }
     }
     return null;
@@ -1002,9 +1609,25 @@ export class GameEngine {
     const target = this.getNearestInteractable();
     if (!target) return;
 
+    if (target.kind === 'gacha') {
+      this.sound.playPickup();
+      this.callbacks.onOpenModal('gacha');
+      return;
+    }
+
+    if (target.kind === 'jukebox') {
+      this.sound.playPickup();
+      this.callbacks.onOpenModal('jukebox');
+      return;
+    }
+
     if (target.kind === 'portal') {
       this.sound.playBounce();
-      this.travelToChapter(target.portal.targetChapter);
+      if (target.portal.id === 'to_tower') {
+        this.startDreamTower();
+      } else {
+        this.travelToChapter(target.portal.targetChapter);
+      }
       return;
     }
 
@@ -1012,8 +1635,13 @@ export class GameEngine {
     if (npc.id === 'bobo') {
       this.handleBoboInteraction();
     } else if (npc.id === 'tuantuan') {
+      if (this.towerState.active && this.towerState.roomType === 'rest') {
+        this.towerState.restShopOpen = true;
+        this.emitHud();
+        return;
+      }
       this.startDialogue(DIALOGUES.tuantuan_heal, () => {
-        const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
+        const stats = this.getPlayerStats();
         if (this.save.hp < stats.maxHp) {
           this.save.hp = stats.maxHp;
           this.sound.playHeal();
@@ -1036,6 +1664,10 @@ export class GameEngine {
       } else {
         this.callbacks.onOpenModal('wardrobe');
       }
+    } else if (npc.id === 'clockwork_sprite') {
+      this.startDialogue(DIALOGUES.workshop_sprite_intro, () => {
+        this.startWorkshopBossRush();
+      });
     }
   }
 
@@ -1160,7 +1792,7 @@ export class GameEngine {
       return;
     }
 
-    const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
+    const stats = this.getPlayerStats();
 
     // 3-hit combo progression
     if (this.comboWindowTimer > 0 && this.comboStep < 3) {
@@ -1168,9 +1800,10 @@ export class GameEngine {
     } else {
       this.comboStep = 1;
     }
+    const hasteMult = 1 + 0.2 * this.getBlessingCount('dg_haste');
     this.comboWindowTimer = 0.72;
-    this.attackCooldown = this.comboStep === 3 ? 0.42 : 0.24;
-    this.attackAnimTimer = this.comboStep === 3 ? 0.34 : 0.22;
+    this.attackCooldown = (this.comboStep === 3 ? 0.42 : 0.24) / hasteMult;
+    this.attackAnimTimer = (this.comboStep === 3 ? 0.34 : 0.22) / hasteMult;
 
     // Auto soft lock-on within 3.4m (zero isometric whiff frustration!)
     const lockPos = this.findSoftLockTarget(3.4);
@@ -1194,13 +1827,69 @@ export class GameEngine {
 
     const dmgMult = this.comboStep === 1 ? 1.0 : this.comboStep === 2 ? 1.18 : 1.72;
     const range = stats.attackRange + (this.comboStep === 3 ? 0.95 : 0);
-    const dmg = Math.round(stats.atk * dmgMult);
+    let dmg = Math.round(stats.atk * dmgMult);
     const isHeavy = this.comboStep === 3;
+    let critLabel: string | undefined;
 
-    this.applyMeleeHit(range, dmg, isHeavy, false);
+    if (this.nextAttackGuaranteedCrit) {
+      this.nextAttackGuaranteedCrit = false;
+      dmg = Math.round(dmg * 2.0);
+      critLabel = `暴击 ${dmg}!`;
+      this.spawnParticles(this.playerPos, 14, 0xffe26a, 5.5, 1.15);
+    }
+
+    this.applyMeleeHit(range, dmg, isHeavy, false, false, critLabel);
+
+    // V1.2 Awakened Weapon 3rd-hit Signature Effects!
+    if (isHeavy) {
+      const fwdX = Math.sin(this.playerFacing);
+      const fwdZ = Math.cos(this.playerFacing);
+      if (this.save.equippedWeapon === 'spoon' && this.save.awakenedWeapons.includes('spoon')) {
+        // 黄金搅拌勺: launch forward piercing cream-gold shockwave
+        const waveMesh = new THREE.Mesh(
+          new THREE.TorusGeometry(0.95, 0.22, 10, 22, Math.PI),
+          this.mats.candy(0xfff1b5, 0xffd252, 0.85)
+        );
+        waveMesh.rotation.x = Math.PI / 2;
+        waveMesh.rotation.z = -this.playerFacing + Math.PI;
+        const startPos = this.playerPos.clone().add(new THREE.Vector3(fwdX * 0.9, 0.72, fwdZ * 0.9));
+        waveMesh.position.copy(startPos);
+        this.dynamicGroup.add(waveMesh);
+        this.projectiles.push({
+          mesh: waveMesh,
+          pos: startPos,
+          vel: new THREE.Vector3(fwdX * 13.5, 0, fwdZ * 13.5),
+          radius: 1.2,
+          damage: Math.round(stats.atk * 1.45),
+          life: 0.75,
+          fromPlayer: true,
+          piercing: true,
+          hitIds: new Set<string>(),
+        });
+        this.sound.playShockwave();
+        this.spawnParticles(startPos, 14, 0xffe994, 5.0, 1.05);
+      } else if (this.save.equippedWeapon === 'lollipop' && this.save.awakenedWeapons.includes('lollipop')) {
+        // 跳跳糖巨锤: schedule delayed secondary bounce AoE slam!
+        const impactPos = this.playerPos.clone().add(new THREE.Vector3(fwdX * 1.9, 0.1, fwdZ * 1.9));
+        this.delayedSlams.push({
+          pos: impactPos,
+          timer: 0.36,
+          damage: Math.round(stats.atk * 1.35),
+          radius: 3.4,
+        });
+        this.spawnParticles(impactPos, 10, 0xff9ec7, 4.2, 0.95);
+      }
+    }
   }
 
-  private applyMeleeHit(range: number, damage: number, heavy: boolean, is360: boolean) {
+  private applyMeleeHit(
+    range: number,
+    damage: number,
+    heavy: boolean,
+    is360: boolean,
+    fromWhirlwind = false,
+    customLabel?: string
+  ) {
     let landedHit = false;
     const fwdX = Math.sin(this.playerFacing);
     const fwdZ = Math.cos(this.playerFacing);
@@ -1241,7 +1930,6 @@ export class GameEngine {
         this.sound.playGearChime();
         this.spawnParticles(c.pos, 22, 0x88f2ff, 6.2, 1.25);
         this.addFloatingText('♪ 共鸣安抚！', c.pos, '#5ce1ff', 'pickup', 1.25);
-        // Send soothing resonance wave to Cloud Whale!
         const whale = this.enemies.find((e) => e.type === 'boss_whale' && e.state !== 'soothed');
         if (whale) {
           this.damageEnemy(whale, Math.round(whale.maxHp * 0.17), true, '♪ 共鸣 +安抚');
@@ -1250,9 +1938,13 @@ export class GameEngine {
     }
 
     // 3. Enemies
+    const wwBlastStacks = fromWhirlwind ? this.getBlessingCount('ww_blast') : 0;
+    const smDmgMult = 1 + 0.3 * this.getBlessingCount('sm_dmg');
+    const stats = this.getPlayerStats();
+
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
-      if (e.state === 'soothed') continue;
+      if (!e || e.state === 'soothed') continue;
       const dx = e.pos.x - this.playerPos.x;
       const dz = e.pos.z - this.playerPos.z;
       const dist = Math.hypot(dx, dz);
@@ -1264,9 +1956,21 @@ export class GameEngine {
       }
 
       landedHit = true;
-      // Shell Bug guarding reduces damage and triggers counter bounce
       const finalDmg = e.state === 'guard' ? Math.max(3, Math.round(damage * 0.35)) : damage;
-      this.damageEnemy(e, finalDmg, heavy);
+      const hitPos = e.pos.clone();
+      this.damageEnemy(e, finalDmg, heavy, customLabel);
+
+      // V1.1 旋风流祝福：跳跳星糖爆裂
+      if (wwBlastStacks > 0) {
+        const blastDmg = Math.round(stats.atk * 0.55 * wwBlastStacks * smDmgMult);
+        this.spawnParticles(hitPos, 10, 0xffe26a, 5.4, 1.0);
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const other = this.enemies[j];
+          if (other && other.state !== 'soothed' && other.pos.distanceTo(hitPos) <= 2.7 + other.radius) {
+            this.damageEnemy(other, blastDmg, false, `✦ ${blastDmg}`);
+          }
+        }
+      }
 
       // Q1_03 first hit combo prompt
       if (this.save.questNode === 'Q1_03' && !this.firstComboHintShown) {
@@ -1276,7 +1980,7 @@ export class GameEngine {
     }
 
     if (landedHit && heavy) {
-      this.hitstopTimer = 0.05; // crisp 50ms hitstop from design spec!
+      this.hitstopTimer = 0.05;
       this.shakeStrength = Math.max(this.shakeStrength, 0.32);
     } else if (landedHit) {
       this.shakeStrength = Math.max(this.shakeStrength, 0.12);
@@ -1284,10 +1988,11 @@ export class GameEngine {
   }
 
   private damageEnemy(e: EnemyEntity, dmg: number, heavy: boolean, customLabel?: string) {
+    if (!this.enemies.includes(e) || e.hp <= 0) return;
     e.hp = Math.max(0, e.hp - dmg);
     e.hitFlash = 0.16;
     e.squash = heavy ? 0.52 : 0.32;
-    this.sound.playHit(heavy);
+    this.sound.playHit(heavy, e.type);
 
     // Knockback away from player
     if (!e.isBoss) {
@@ -1309,7 +2014,12 @@ export class GameEngine {
       const nextPhase = e.hp <= e.maxHp * 0.34 ? 3 : e.hp <= e.maxHp * 0.67 ? 2 : 1;
       if (nextPhase > e.phase) {
         e.phase = nextPhase;
-        this.showBanner(`云朵鲸情绪逐渐平复 · 第 ${nextPhase} 乐章`, '继续敲响共鸣水晶奏出摇篮曲！', '#a5b4fc', 2.8);
+        this.showBanner(
+          `云朵鲸情绪逐渐平复 · 第 ${nextPhase} 乐章`,
+          this.towerState.active || this.workshopState.active ? '小心更密集的星光音符弹幕！' : '继续敲响共鸣水晶奏出摇篮曲！',
+          '#a5b4fc',
+          2.8
+        );
       }
     }
 
@@ -1320,11 +2030,13 @@ export class GameEngine {
 
   private handleEnemyDefeated(e: EnemyEntity) {
     this.save.defeatedCounts[e.type] = (this.save.defeatedCounts[e.type] ?? 0) + 1;
+    this.sound.playEnemyDefeat(e.isBoss);
     this.spawnParticles(e.pos, e.isBoss ? 34 : 16, 0x9ef0ff, e.isBoss ? 6.8 : 4.6, e.isBoss ? 1.4 : 1.0);
     this.gainExp(e.expReward);
 
-    // Drop magnetized Star Sugar candies
-    const sugarDrops = e.isBoss ? 7 : 2;
+    // Drop magnetized Star Sugar candies (Glutton badge boosts drops by +30%!)
+    const gluttonBonus = this.save.equippedBadges.includes('glutton') ? 1.3 : 1.0;
+    const sugarDrops = Math.max(1, Math.round((e.isBoss ? 7 : 2) * gluttonBonus));
     for (let s = 0; s < sugarDrops; s++) {
       this.spawnPickup('sugar', e.pos);
     }
@@ -1332,7 +2044,51 @@ export class GameEngine {
       this.spawnPickup('heart', e.pos);
     }
 
-    // Special Boss outcomes (healing/soothing story!)
+    // V1.1 Dream Tower floor progression
+    if (this.towerState.active) {
+      this.dynamicGroup.remove(e.mesh);
+      this.dynamicGroup.remove(e.telegraphMesh);
+      this.enemies = this.enemies.filter((x) => x !== e);
+
+      if (this.enemies.length === 0 && !this.towerFloorCleared) {
+        this.towerFloorCleared = true;
+        this.save.towerBestFloor = Math.max(this.save.towerBestFloor, this.towerState.floor);
+
+        if (this.towerState.roomType === 'boss') {
+          const crystals = 3 + Math.floor(this.towerState.floor / 5) * 2;
+          this.save.stardustCrystals += crystals;
+          const bonusSugar = Math.round((55 + this.towerState.floor * 5) * gluttonBonus);
+          this.save.starSugar += bonusSugar;
+          this.sound.playGearChime();
+          this.addFloatingText(`+${crystals} 星尘结晶`, this.playerPos, '#a8e6ff', 'pickup', 1.35);
+
+          if (this.towerState.floor >= 15 && !this.save.workshopUnlocked) {
+            this.save.workshopUnlocked = true;
+            this.showBanner('隐藏彩蛋解锁：【星糖工坊】已开启！', `击败异色首领获得 ${crystals} 星尘结晶！返回广场即可进入`, '#ffd452', 4.6);
+          } else {
+            this.showBanner(`突破梦境塔第 ${this.towerState.floor} 层！`, `获得 +${bonusSugar} 星糖 与 +${crystals} 星尘结晶`, '#ffd452', 3.6);
+          }
+        }
+
+        this.towerState.pendingBlessingChoices = this.rollThreeBlessings();
+        this.persistSave();
+        this.emitHud();
+      }
+      return;
+    }
+
+    // V1.3 Hidden Chapter 4 Workshop Boss Rush progression
+    if (this.workshopState.active && this.workshopState.bossRushStage > 0) {
+      this.dynamicGroup.remove(e.mesh);
+      this.dynamicGroup.remove(e.telegraphMesh);
+      this.enemies = this.enemies.filter((x) => x !== e);
+      if (this.enemies.length === 0) {
+        this.advanceWorkshopBossRush();
+      }
+      return;
+    }
+
+    // Special Story Boss outcomes (healing/soothing story!)
     if (e.type === 'boss_jelly' && !this.endlessActive) {
       this.dynamicGroup.remove(e.mesh);
       this.dynamicGroup.remove(e.telegraphMesh);
@@ -1393,7 +2149,6 @@ export class GameEngine {
 
     if (e.zoneTag === 'slope' && this.save.questNode === 'Q1_04') {
       if (!this.enemies.some((x) => x.zoneTag === 'slope')) {
-        // Ensure player reaches Lv.2 (100 EXP) right after slope as designed in Q1_05!
         if (this.save.level < 2) {
           this.gainExp(Math.max(0, 100 - this.save.exp));
         } else {
@@ -1418,18 +2173,100 @@ export class GameEngine {
     }
   }
 
+  // ==================== V1.3 WORKSHOP BOSS RUSH & TRUE ENDING CELEBRATION ====================
+
+  private startWorkshopBossRush() {
+    this.workshopState.active = true;
+    this.workshopState.bossRushStage = 1;
+    this.workshopState.celebrationActive = false;
+
+    // Clear Clockwork Sprite NPC during combat
+    for (const npc of this.npcs) {
+      this.dynamicGroup.remove(npc.mesh);
+    }
+    this.npcs = [];
+
+    const stats = this.getPlayerStats();
+    this.save.hp = stats.maxHp;
+    this.spawnEnemy('boss_jelly', 0, -4.5, 'workshop_boss', 'caramel_jelly', 1.5);
+    this.sound.setMusicState('boss', 3);
+    this.showBanner('星糖工坊 Boss Rush · 第 1/3 战', '迎战强化版【焦糖布丁巨兽】！', '#f4a261', 3.4);
+    this.emitHud();
+  }
+
+  private advanceWorkshopBossRush() {
+    const stats = this.getPlayerStats();
+    const healAmt = Math.round(stats.maxHp * 0.5);
+    if (this.workshopState.bossRushStage === 1) {
+      this.workshopState.bossRushStage = 2;
+      this.save.hp = Math.min(stats.maxHp, this.save.hp + healAmt);
+      this.sound.playHeal();
+      this.addFloatingText(`+${healAmt} HP`, this.playerPos, '#6ee7b7', 'pickup', 1.25);
+      this.spawnEnemy('boss_bear', 0, -4.8, 'workshop_boss', 'midnight_bear', 1.45);
+      this.showBanner('星糖工坊 Boss Rush · 第 2/3 战', '已自动恢复 50% 血量 · 迎战强化版【暗夜蓝莓熊】！', '#a78bfa', 3.4);
+      this.emitHud();
+    } else if (this.workshopState.bossRushStage === 2) {
+      this.workshopState.bossRushStage = 3;
+      this.save.hp = Math.min(stats.maxHp, this.save.hp + healAmt);
+      this.sound.playHeal();
+      this.addFloatingText(`+${healAmt} HP`, this.playerPos, '#6ee7b7', 'pickup', 1.25);
+      this.spawnEnemy('boss_whale', 0, -4.2, 'workshop_boss', 'aurora_whale', 1.4);
+      this.showBanner('星糖工坊 Boss Rush · 最终第 3/3 战', '已自动恢复 50% 血量 · 迎战终极【极光云朵鲸】！', '#7dd3fc', 3.6);
+      this.emitHud();
+    } else {
+      this.workshopState.bossRushStage = 4;
+      this.triggerTrueEndingCelebration();
+    }
+  }
+
+  private triggerTrueEndingCelebration() {
+    this.save.workshopCleared = true;
+    this.save.stardustCrystals += 10;
+    this.save.starSugar += 200;
+    if (!this.save.unlockedHats.includes('goldcrown')) {
+      this.save.unlockedHats.push('goldcrown');
+    }
+    this.save.equippedHat = 'goldcrown';
+    this.syncEquipmentVisuals();
+    this.persistSave();
+
+    // Return to Meadow Plaza and gather the whole town in front of the Music Box!
+    this.save.chapter = 'meadow';
+    this.loadChapter('meadow', false);
+    this.clearDynamicEntities();
+
+    this.playerPos.set(0, 0.12, 2.0);
+    this.playerFacing = 0;
+    this.playerRig.root.position.copy(this.playerPos);
+
+    this.spawnNpc('bobo', '波波村长', -2.5, 1.2, 0.25);
+    this.spawnNpc('tuantuan', '面包师团团', 2.4, 1.3, -0.25);
+    this.spawnNpc('blacksmith', '铁匠大叔', -4.2, -0.2, 0.5);
+    this.spawnNpc('tailor', '裁缝小兔', 4.1, -0.1, -0.5);
+    this.spawnNpc('clockwork_sprite', '发条小精灵', 0, -0.6, 0);
+
+    this.workshopState = { active: false, bossRushStage: 4, celebrationActive: true };
+    this.celebrationTimer = 0;
+    this.fireworkTimer = 0.2;
+    this.celebrationPostcardShown = false;
+    this.sound.setMusicState('celebration', 3);
+    this.sound.playGearChime();
+    this.showBanner('真结局达成！解锁【星糖金皇冠】', '全镇伙伴齐聚八音盒广场为你绽放星糖烟花！', '#ffd452', 4.5);
+    this.emitHud();
+  }
+
   private gainExp(amount: number) {
-    if (this.save.level >= 15) return;
+    if (this.save.level >= 30) return;
     this.save.exp += amount;
     let leveled = false;
-    while (this.save.level < 15 && this.save.exp >= expRequiredForLevel(this.save.level)) {
+    while (this.save.level < 30 && this.save.exp >= expRequiredForLevel(this.save.level)) {
       this.save.exp -= expRequiredForLevel(this.save.level);
       this.save.level++;
       leveled = true;
     }
 
     if (leveled) {
-      const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
+      const stats = this.getPlayerStats();
       this.save.hp = stats.maxHp; // full heal on level up!
       this.levelPillarTimer = 1.4;
       this.sound.playLevelUp();
@@ -1463,9 +2300,8 @@ export class GameEngine {
     this.dashCooldown = cd;
     this.dashTimer = 0.24;
     this.playerInvulnTimer = 0.34;
-    this.playerSquash = -0.35; // stretch forward!
+    this.playerSquash = -0.35;
 
-    // Compute dash direction from held input or facing
     const inp = this.getMoveInputVector();
     if (inp.lengthSq() > 0.01) {
       this.dashDir.copy(inp).normalize();
@@ -1477,8 +2313,54 @@ export class GameEngine {
     this.sound.playDash();
     this.spawnParticles(this.playerPos, 10, this.save.dashUpgraded ? 0x80f0d4 : 0x99e2ff, 3.6, 0.85);
 
-    // End Q1_04 slow-mo right away with rewarding feedback when player presses K!
-    if (this.slowMoTimer > 0) {
+    const stats = this.getPlayerStats();
+
+    // V1.1 闪避流：冲刺回血 5%
+    const dgHeal = this.getBlessingCount('dg_heal');
+    if (dgHeal > 0) {
+      const heal = Math.max(4, Math.round(stats.maxHp * 0.05 * dgHeal));
+      this.save.hp = Math.min(stats.maxHp, this.save.hp + heal);
+      this.addFloatingText(`+${heal} HP`, this.playerPos, '#6ee7b7', 'pickup', 1.0);
+    }
+
+    // V1.1 闪避流：冲刺后下一次普攻必暴击
+    if (this.getBlessingCount('dg_crit') > 0) {
+      this.nextAttackGuaranteedCrit = true;
+      this.addFloatingText('必杀星击就绪!', this.playerPos, '#ffe066', 'pickup', 1.05);
+    }
+
+    // V1.1 召唤流：冲刺原地留下延迟爆炸小星星
+    const smMine = this.getBlessingCount('sm_mine');
+    if (smMine > 0) {
+      const smDmgMult = 1 + 0.3 * this.getBlessingCount('sm_dmg');
+      const starMesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.42, 0),
+        this.mats.candy(0xffe46b, 0xffae2e, 0.8)
+      );
+      const minePos = this.playerPos.clone();
+      starMesh.position.set(minePos.x, minePos.y + 0.5, minePos.z);
+      this.dynamicGroup.add(starMesh);
+      this.starMines.push({
+        mesh: starMesh,
+        pos: minePos,
+        timer: 0.75,
+        damage: Math.round(stats.atk * 1.45 * smMine * smDmgMult),
+      });
+    }
+
+    // V1.1 闪避流：贴近敌人攻击前摇冲刺触发 1.5s 子弹时间
+    if (this.getBlessingCount('dg_bullet_time') > 0 && this.slowMoTimer <= 0) {
+      const nearAttack = this.enemies.some(
+        (e) => (e.state === 'windup' || e.state === 'attack') && e.pos.distanceTo(this.playerPos) < 3.8 + e.radius
+      );
+      if (nearAttack) {
+        this.slowMoScale = 0.38;
+        this.slowMoTimer = 1.5;
+        this.slowMoBanner = '极限闪避 · 子弹时间！';
+        this.sound.playPickup();
+      }
+    } else if (this.slowMoTimer > 0 && this.save.questNode === 'Q1_04') {
+      // End Q1_04 tutorial slow-mo cleanly
       this.slowMoTimer = 0;
       this.slowMoScale = 1.0;
       this.slowMoBanner = null;
@@ -1488,13 +2370,13 @@ export class GameEngine {
 
   private tryWhirlwindSlash() {
     if (this.save.level < 2 || this.skill1Cooldown > 0) return;
-    this.skill1Cooldown = 4.2;
+    const cdrStacks = this.getBlessingCount('ww_cdr');
+    this.skill1Cooldown = Math.max(1.1, 4.2 * Math.pow(0.75, cdrStacks));
     this.skill1Timer = 0.55;
     this.skill1HitTick = 0;
     this.sound.playWhirlwind();
     this.spawnParticles(this.playerPos, 20, 0xff94c2, 5.8, 1.15);
 
-    // Clear Q1_05 tutorial prompt and advance to Q1_06!
     if (this.save.questNode === 'Q1_05') {
       this.save.questNode = 'Q1_06';
       this.questIdleTimer = 0;
@@ -1509,26 +2391,40 @@ export class GameEngine {
     this.skill2Cooldown = 7.5;
     this.sound.playStarfall();
     this.shakeStrength = 0.35;
-    const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
-    const dmg = Math.round(stats.atk * 2.35);
+    const stats = this.getPlayerStats();
+    const smDmgMult = 1 + 0.3 * this.getBlessingCount('sm_dmg');
+    const dmg = Math.round(stats.atk * 2.35 * smDmgMult);
+    const totalDrops = 5 + 2 * this.getBlessingCount('sm_count');
+    const homing = this.getBlessingCount('sm_homing') > 0;
 
-    // Drop 5 starlight bursts on enemies or around player
+    // Collect living enemies (sort by lowest HP% when 巡星追迹 blessing is active!)
+    const activeEnemies = this.enemies.filter((e) => e.state !== 'soothed' && e.pos.distanceTo(this.playerPos) < 14);
+    if (homing) {
+      activeEnemies.sort((a, b) => a.hp / Math.max(1, a.maxHp) - b.hp / Math.max(1, b.maxHp));
+    }
+
     const targets: THREE.Vector3[] = [];
-    for (const e of this.enemies) {
-      if (e.state !== 'soothed' && e.pos.distanceTo(this.playerPos) < 12) {
-        targets.push(e.pos.clone());
+    for (let k = 0; k < activeEnemies.length && targets.length < totalDrops; k++) {
+      targets.push(activeEnemies[k].pos.clone());
+    }
+    if (homing && activeEnemies.length > 0) {
+      // Extra stars continue homing onto lowest-HP enemies!
+      while (targets.length < totalDrops) {
+        const pick = activeEnemies[targets.length % activeEnemies.length];
+        targets.push(pick.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0, (Math.random() - 0.5) * 0.8)));
+      }
+    } else {
+      while (targets.length < totalDrops) {
+        const a = (targets.length / totalDrops) * Math.PI * 2;
+        targets.push(this.playerPos.clone().add(new THREE.Vector3(Math.cos(a) * 3.6, 0, Math.sin(a) * 3.6)));
       }
     }
-    while (targets.length < 5) {
-      const a = (targets.length / 5) * Math.PI * 2;
-      targets.push(this.playerPos.clone().add(new THREE.Vector3(Math.cos(a) * 3.6, 0, Math.sin(a) * 3.6)));
-    }
 
-    targets.slice(0, 5).forEach((tPos) => {
+    targets.slice(0, totalDrops).forEach((tPos) => {
       this.spawnParticles(tPos, 16, 0xffe478, 6.2, 1.3);
       for (let i = this.enemies.length - 1; i >= 0; i--) {
         const e = this.enemies[i];
-        if (e.state !== 'soothed' && e.pos.distanceTo(tPos) < 2.8 + e.radius) {
+        if (e && e.state !== 'soothed' && e.pos.distanceTo(tPos) < 2.8 + e.radius) {
           this.damageEnemy(e, dmg, true, `★ ${dmg}`);
         }
       }
@@ -1546,22 +2442,39 @@ export class GameEngine {
 
   private hurtPlayer(damage: number, sourcePos: THREE.Vector3) {
     if (this.playerInvulnTimer > 0 || this.bounceFlight.active) return;
-    this.save.hp = Math.max(0, this.save.hp - damage);
+    const glassCannon = this.save.equippedBadges.includes('glass_cannon');
+    const finalDamage = glassCannon ? Math.round(damage * 1.5) : damage;
+
+    this.save.hp = Math.max(0, this.save.hp - finalDamage);
     this.playerInvulnTimer = 0.9;
     this.playerSquash = 0.4;
     this.shakeStrength = 0.28;
     this.sound.playPlayerHurt();
-    this.addFloatingText(`-${damage}`, this.playerPos, '#ff6b8b', 'damage', 1.1);
+    this.addFloatingText(`-${finalDamage}`, this.playerPos, '#ff6b8b', 'damage', 1.1);
     this.spawnParticles(this.playerPos, 10, 0xff7ca8, 4, 0.9);
 
     const ang = Math.atan2(this.playerPos.x - sourcePos.x, this.playerPos.z - sourcePos.z);
     this.tryMovePlayer(Math.sin(ang) * 0.85, Math.cos(ang) * 0.85);
 
     if (this.save.hp <= 0) {
-      // Gentle cozy recovery (zero harsh game over wall)
-      const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
+      const stats = this.getPlayerStats();
       this.save.hp = stats.maxHp;
-      if (this.endlessActive) {
+      if (this.towerState.active) {
+        const reached = this.towerState.floor;
+        this.save.towerBestFloor = Math.max(this.save.towerBestFloor, reached - 1);
+        this.towerState.active = false;
+        this.towerState.pendingBlessingChoices = [];
+        this.towerState.restShopOpen = false;
+        this.showBanner(`梦境塔探险结束 · 抵达第 ${reached} 层`, '已送回八音盒广场恢复满血！', '#b894ff', 3.8);
+        this.travelToChapter('meadow');
+      } else if (this.workshopState.active) {
+        this.workshopState.bossRushStage = 0;
+        this.clearDynamicEntities();
+        this.spawnNpc('clockwork_sprite', '发条小精灵', 0, -2.0, 0);
+        this.playerPos.copy(this.currentMap.spawnPos);
+        this.sound.setMusicState('lullaby', 3);
+        this.showBanner('发条试炼暂停休息一下！', '血量已回满，随时再次与发条小精灵对话重新挑战', '#ffd452', 3.4);
+      } else if (this.endlessActive) {
         this.save.endlessBestWave = Math.max(this.save.endlessBestWave, this.endlessWave);
         this.endlessActive = false;
         this.showBanner(`无尽梦境结束 · 抵达第 ${this.endlessWave} 波`, '已送回八音盒广场休息回血！', '#b894ff', 3.6);
@@ -1731,6 +2644,79 @@ export class GameEngine {
           p.mesh.rotation.y = this.elapsed * 0.9 + p.phase;
         }
       }
+
+      // V1.2 Gacha Machine crank spin
+      if (this.gachaCrankTimer > 0 && this.currentMap.gachaMachine) {
+        this.gachaCrankTimer = Math.max(0, this.gachaCrankTimer - dt);
+        const crank = this.currentMap.gachaMachine.getObjectByName('gachaCrank');
+        if (crank) crank.rotation.z += dt * 11;
+      }
+
+      // V1.3 Music Box Jukebox smooth weather, lighting & sky particle transition
+      if (!this.towerState.active) {
+        const track = this.save.jukeboxTrack;
+        const targetBg = track === 'sunny' ? 0xe8f1d4 : track === 'rainy' ? 0x4b4c7a : 0x3b2d68;
+        const targetKey = track === 'sunny' ? 0xffe1a8 : track === 'rainy' ? 0x9cb4eb : 0xe4b8ff;
+        const targetKeyInt = track === 'sunny' ? 1.85 : track === 'rainy' ? 0.92 : 1.15;
+        const targetHemi = track === 'sunny' ? 0xfff4d6 : track === 'rainy' ? 0x8d95cc : 0xb3f2ea;
+        const targetRim = track === 'sunny' ? 0xffd6b0 : track === 'rainy' ? 0xffcb80 : 0xff94d8;
+        const targetLampInt = track === 'rainy' ? 2.4 : track === 'aurora' ? 1.5 : 0.35;
+
+        const lerpRate = Math.min(1, dt * 2.2);
+        if (this.scene.background instanceof THREE.Color) {
+          this.scene.background.lerp(new THREE.Color(targetBg), lerpRate);
+        }
+        if (this.scene.fog) {
+          this.scene.fog.color.lerp(new THREE.Color(targetBg), lerpRate);
+        }
+        this.keyLight.color.lerp(new THREE.Color(targetKey), lerpRate);
+        this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, targetKeyInt, 2.5, dt);
+        this.hemiLight.color.lerp(new THREE.Color(targetHemi), lerpRate);
+        this.rimLight.color.lerp(new THREE.Color(targetRim), lerpRate);
+        for (const lamp of this.currentMap.plazaLampLights) {
+          lamp.intensity = THREE.MathUtils.damp(lamp.intensity, targetLampInt, 3, dt);
+        }
+
+        if (this.currentMap.ambientParticles) {
+          this.currentMap.ambientParticles.points.visible = track === 'sunny';
+        }
+        if (this.currentMap.rainParticles) {
+          this.currentMap.rainParticles.points.visible = track === 'rainy';
+          if (track === 'rainy') {
+            const posAttr = this.currentMap.rainParticles.points.geometry.getAttribute('position') as THREE.BufferAttribute;
+            const arr = posAttr.array as Float32Array;
+            for (let i = 0; i < arr.length; i += 3) {
+              arr[i + 1] -= dt * 15;
+              if (arr[i + 1] < 0.3) arr[i + 1] = 14;
+            }
+            posAttr.needsUpdate = true;
+          }
+        }
+        if (this.currentMap.auroraBubbles) {
+          this.currentMap.auroraBubbles.points.visible = track === 'aurora';
+          if (track === 'aurora') {
+            const posAttr = this.currentMap.auroraBubbles.points.geometry.getAttribute('position') as THREE.BufferAttribute;
+            const arr = posAttr.array as Float32Array;
+            for (let i = 0; i < arr.length; i += 3) {
+              arr[i + 1] += dt * 1.35;
+              arr[i] += Math.sin(this.elapsed * 1.2 + i) * dt * 0.35;
+              if (arr[i + 1] > 10.5) arr[i + 1] = 0.5;
+            }
+            posAttr.needsUpdate = true;
+          }
+        }
+      }
+    }
+
+    // Chapter 4 Workshop giant rotating gears & floating candy jars
+    if (this.currentMap.id === 'workshop') {
+      this.currentMap.workshopGears.forEach((g, idx) => {
+        g.rotation.z += dt * (idx % 2 === 0 ? 0.32 : -0.45);
+      });
+      this.currentMap.workshopJars.forEach((jar) => {
+        jar.mesh.position.y = jar.baseY + Math.sin(this.elapsed * 1.6 + jar.phase) * 0.25;
+        jar.mesh.rotation.y += dt * 0.4;
+      });
     }
 
     // Portal swirl animation
@@ -1832,8 +2818,39 @@ export class GameEngine {
       return;
     }
 
+    this.save.totalPlaySeconds += dt;
+
+    // V1.3 True Ending Celebration: group photo waving + pastel sky fireworks!
+    if (this.workshopState.celebrationActive) {
+      this.celebrationTimer += dt;
+      this.fireworkTimer -= dt;
+      if (this.fireworkTimer <= 0) {
+        this.fireworkTimer = 0.55;
+        const fwColors = [0xff8cb7, 0xffe26a, 0x7ce8ff, 0xb89cff, 0x8ef0c0];
+        const fx = (Math.random() - 0.5) * 14;
+        const fy = 5.5 + Math.random() * 4.5;
+        const fz = -4 + (Math.random() - 0.5) * 8;
+        this.spawnParticles(new THREE.Vector3(fx, fy, fz), 26, fwColors[Math.floor(Math.random() * fwColors.length)], 7.2, 1.35);
+        this.sound.playFirework();
+      }
+      // Joyful bouncing wave for player & all townsfolk
+      this.playerRig.bodyGroup.position.y = Math.abs(Math.sin(this.elapsed * 5.2)) * 0.35;
+      this.playerRig.rightArm.rotation.x = -2.2 + Math.sin(this.elapsed * 9) * 0.45;
+      for (let i = 0; i < this.npcs.length; i++) {
+        const npc = this.npcs[i];
+        npc.mesh.position.y = npc.pos.y + Math.abs(Math.sin(this.elapsed * 4.8 + i * 0.9)) * 0.32;
+      }
+      if (!this.celebrationPostcardShown && this.celebrationTimer >= 2.8) {
+        this.celebrationPostcardShown = true;
+        this.callbacks.onOpenModal('postcard');
+      }
+      this.updateParticles(dt);
+      this.updateCamera(dt);
+      return;
+    }
+
     let isMoving = false;
-    if (!this.activeDialogue) {
+    if (!this.activeDialogue && this.towerState.pendingBlessingChoices.length === 0 && !this.towerState.restShopOpen) {
       // Buffered inputs
       if (this.bufferedDash > 0 && this.dashCooldown <= 0) {
         this.bufferedDash = 0;
@@ -1844,7 +2861,7 @@ export class GameEngine {
       }
 
       // Movement & Dash
-      const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
+      const stats = this.getPlayerStats();
       if (this.dashTimer > 0) {
         this.dashTimer -= simDt;
         const dashSpd = this.save.dashUpgraded ? 21.5 : 18.0;
@@ -1865,26 +2882,120 @@ export class GameEngine {
         }
       }
 
-      // Whirlwind active spin damage ticks
+      // V1.2 Lazy Badge: stand still > 2s -> regen 3% max HP per sec
+      if (!isMoving && this.save.equippedBadges.includes('lazy')) {
+        this.standStillTimer += dt;
+        if (this.standStillTimer >= 2.0 && this.save.hp < stats.maxHp) {
+          this.lazyRegenAccum += dt;
+          if (this.lazyRegenAccum >= 1.0) {
+            this.lazyRegenAccum -= 1.0;
+            const heal = Math.max(2, Math.round(stats.maxHp * 0.03));
+            this.save.hp = Math.min(stats.maxHp, this.save.hp + heal);
+            this.spawnParticles(this.playerPos, 6, 0x8ef0b8, 2.8, 0.75);
+            this.addFloatingText(`+${heal}`, this.playerPos, '#6ee7b7', 'pickup', 0.9);
+          }
+        }
+      } else {
+        this.standStillTimer = 0;
+        this.lazyRegenAccum = 0;
+      }
+
+      // V1.2 Stardust Movement Trail particles
+      if (isMoving && this.save.equippedTrail !== 'none') {
+        this.trailEmitTimer -= dt;
+        if (this.trailEmitTimer <= 0) {
+          this.trailEmitTimer = 0.07;
+          const trailCol = TRAILS[this.save.equippedTrail].colorHex;
+          this.spawnParticles(
+            this.playerPos.clone().add(new THREE.Vector3(0, 0.25, 0)),
+            2,
+            trailCol,
+            1.6,
+            0.7
+          );
+        }
+      }
+
+      // Whirlwind active spin damage ticks (+ V1.1 旋风流 Range, Vortex, Blast & Skill DMG!)
       if (this.skill1Timer > 0) {
         this.skill1Timer -= simDt;
         this.skill1HitTick -= simDt;
         this.playerRig.bodyGroup.rotation.y += simDt * 22;
+        const wwRangeMult = 1 + 0.5 * this.getBlessingCount('ww_range');
         const wm = this.playerRig.whirlwindRing.material as THREE.MeshBasicMaterial;
         wm.opacity = Math.min(0.85, this.skill1Timer * 2.2);
+        this.playerRig.whirlwindRing.scale.setScalar(wwRangeMult);
         this.playerRig.whirlwindRing.rotation.z += simDt * 12;
+
+        // Vortex pull blessing
+        if (this.getBlessingCount('ww_vortex') > 0) {
+          const pullRadius = 6.2 * wwRangeMult;
+          for (const e of this.enemies) {
+            if (e.state === 'soothed' || e.isBoss) continue;
+            const dx = this.playerPos.x - e.pos.x;
+            const dz = this.playerPos.z - e.pos.z;
+            const d = Math.hypot(dx, dz);
+            if (d > 1.2 && d < pullRadius) {
+              e.pos.x += (dx / d) * 6.5 * simDt;
+              e.pos.z += (dz / d) * 6.5 * simDt;
+            }
+          }
+        }
+
         if (this.skill1HitTick <= 0) {
           this.skill1HitTick = 0.17;
-          const dmg = Math.round(stats.atk * 0.95);
-          this.applyMeleeHit(3.6, dmg, true, true);
+          const smDmgMult = 1 + 0.3 * this.getBlessingCount('sm_dmg');
+          const dmg = Math.round(stats.atk * 0.95 * smDmgMult);
+          this.applyMeleeHit(3.6 * wwRangeMult, dmg, true, true, true);
         }
       } else {
         this.playerRig.bodyGroup.rotation.y = THREE.MathUtils.damp(this.playerRig.bodyGroup.rotation.y, 0, 12, dt);
         (this.playerRig.whirlwindRing.material as THREE.MeshBasicMaterial).opacity = 0;
+        this.playerRig.whirlwindRing.scale.setScalar(1);
       }
 
-      // Check triggers & Bounce Mushroom
-      this.checkZoneTriggers();
+      // Check triggers & Bounce Mushroom (only outside Dream Tower / Workshop)
+      if (!this.towerState.active && !this.workshopState.active) {
+        this.checkZoneTriggers();
+      }
+    }
+
+    // Update V1.1 Star Mines (dash-left exploding stars)
+    for (let i = this.starMines.length - 1; i >= 0; i--) {
+      const m = this.starMines[i];
+      m.timer -= simDt;
+      m.mesh.rotation.y += dt * 7;
+      m.mesh.scale.setScalar(1 + Math.sin(this.elapsed * 20) * 0.2);
+      if (m.timer <= 0) {
+        this.dynamicGroup.remove(m.mesh);
+        this.starMines.splice(i, 1);
+        this.sound.playStarMineBoom();
+        this.spawnParticles(m.pos, 18, 0xffe066, 6.2, 1.2);
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const e = this.enemies[j];
+          if (e && e.state !== 'soothed' && e.pos.distanceTo(m.pos) <= 3.1 + e.radius) {
+            this.damageEnemy(e, m.damage, true, `✦ ${m.damage}`);
+          }
+        }
+      }
+    }
+
+    // Update V1.2 Popping Candy Hammer delayed bounce slams
+    for (let i = this.delayedSlams.length - 1; i >= 0; i--) {
+      const sl = this.delayedSlams[i];
+      sl.timer -= simDt;
+      if (sl.timer <= 0) {
+        this.delayedSlams.splice(i, 1);
+        this.sound.playHit(true);
+        this.shakeStrength = Math.max(this.shakeStrength, 0.34);
+        this.spawnParticles(sl.pos, 22, 0xff8cb7, 6.4, 1.25);
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const e = this.enemies[j];
+          if (e && e.state !== 'soothed' && e.pos.distanceTo(sl.pos) <= sl.radius + e.radius) {
+            this.damageEnemy(e, sl.damage, true, `跳跳爆裂 ${sl.damage}`);
+          }
+        }
+      }
     }
 
     this.animatePlayerVisuals(dt, isMoving);
@@ -1910,12 +3021,30 @@ export class GameEngine {
     const sy = 1 - this.playerSquash * 0.32;
     this.playerRig.bodyGroup.scale.set(sx, sy, sx);
 
-    // Cute bouncy walk cycle
+    // Cute bouncy walk cycle + surface-aware footstep foley
     if (isMoving) {
       this.walkAnimTime += dt * 13;
       this.playerRig.leftLeg.position.y = 0.22 + Math.max(0, Math.sin(this.walkAnimTime)) * 0.14;
       this.playerRig.rightLeg.position.y = 0.22 + Math.max(0, Math.sin(this.walkAnimTime + Math.PI)) * 0.14;
       this.playerRig.bodyGroup.position.y = Math.abs(Math.sin(this.walkAnimTime)) * 0.1;
+
+      if (this.dashTimer <= 0 && !this.bounceFlight.active) {
+        const stepIdx = Math.floor(this.walkAnimTime / Math.PI);
+        if (stepIdx !== this.lastFootstepIndex) {
+          this.lastFootstepIndex = stepIdx;
+          let surface: 'grass' | 'stone' | 'wood' = 'grass';
+          if (this.currentMap.id === 'clocktower') {
+            surface = 'stone';
+          } else if (this.currentMap.id === 'meadow') {
+            if (Math.hypot(this.playerPos.x - 10.5, this.playerPos.z - 11.2) < 5.6) {
+              surface = 'wood';
+            } else if (Math.hypot(this.playerPos.x, this.playerPos.z) < 11.3) {
+              surface = 'stone';
+            }
+          }
+          this.sound.playFootstep(surface);
+        }
+      }
     } else {
       this.playerRig.leftLeg.position.y = THREE.MathUtils.damp(this.playerRig.leftLeg.position.y, 0.22, 10, dt);
       this.playerRig.rightLeg.position.y = THREE.MathUtils.damp(this.playerRig.rightLeg.position.y, 0.22, 10, dt);
@@ -2282,6 +3411,20 @@ export class GameEngine {
         }
       }
 
+      // V1.1 Chromatic Variant Boss extra expanding radial ring bullet attack!
+      if (e.variant) {
+        e.chromaticRingCooldown = (e.chromaticRingCooldown ?? 3.6) - dt;
+        if (e.chromaticRingCooldown <= 0) {
+          e.chromaticRingCooldown = 3.8;
+          const bCol = CHROMATIC_BOSS_META[e.variant].bulletColor;
+          for (let k = 0; k < 12; k++) {
+            const a = (k / 12) * Math.PI * 2 + this.elapsed * 0.7;
+            this.spawnEnemyProjectile(e.pos, a, 5.8, Math.round(e.atk * 0.9), bCol, 0.44);
+          }
+          this.sound.playBubblePop();
+        }
+      }
+
       e.pos.y = this.currentMap.groundHeightAt(e.pos.x, e.pos.z) + 0.08;
       e.mesh.position.x = e.pos.x;
       e.mesh.position.z = e.pos.z;
@@ -2330,22 +3473,42 @@ export class GameEngine {
       p.life -= dt;
       p.pos.addScaledVector(p.vel, dt);
       p.mesh.position.copy(p.pos);
-      p.mesh.scale.setScalar(1 + Math.sin(this.elapsed * 10 + i) * 0.1);
+      if (!p.fromPlayer) {
+        p.mesh.scale.setScalar(1 + Math.sin(this.elapsed * 10 + i) * 0.1);
+      }
 
-      const distToPlayer = Math.hypot(p.pos.x - this.playerPos.x, p.pos.z - this.playerPos.z);
-      if (!p.fromPlayer && distToPlayer < p.radius + 0.55) {
-        if (this.playerInvulnTimer > 0 && this.dashTimer > 0) {
-          // Stylish dash-through-bubble dodge!
-          if (!p.dodged) {
-            p.dodged = true;
-            this.sound.playPickup();
-            this.addFloatingText('完美穿弹！', this.playerPos, '#7df0d4', 'pickup', 1.2);
+      if (p.fromPlayer) {
+        // Player Awakened Golden Whisk piercing cream shockwave!
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const e = this.enemies[j];
+          if (!e || e.state === 'soothed') continue;
+          if (p.hitIds?.has(e.id)) continue;
+          if (Math.hypot(p.pos.x - e.pos.x, p.pos.z - e.pos.z) < p.radius + e.radius) {
+            p.hitIds?.add(e.id);
+            this.damageEnemy(e, p.damage, true, `奶油波 ${p.damage}`);
           }
-        } else {
-          this.hurtPlayer(p.damage, p.pos);
-          this.dynamicGroup.remove(p.mesh);
-          this.projectiles.splice(i, 1);
-          continue;
+        }
+      } else {
+        const distToPlayer = Math.hypot(p.pos.x - this.playerPos.x, p.pos.z - this.playerPos.z);
+        if (distToPlayer < p.radius + 0.55) {
+          if (this.playerInvulnTimer > 0 && this.dashTimer > 0) {
+            if (!p.dodged) {
+              p.dodged = true;
+              this.sound.playPickup();
+              this.addFloatingText('完美穿弹！', this.playerPos, '#7df0d4', 'pickup', 1.2);
+              // V1.1 闪避流：穿弹触发 1.5s 子弹时间!
+              if (this.getBlessingCount('dg_bullet_time') > 0) {
+                this.slowMoScale = 0.38;
+                this.slowMoTimer = 1.5;
+                this.slowMoBanner = '完美穿弹 · 子弹时间！';
+              }
+            }
+          } else {
+            this.hurtPlayer(p.damage, p.pos);
+            this.dynamicGroup.remove(p.mesh);
+            this.projectiles.splice(i, 1);
+            continue;
+          }
         }
       }
 
@@ -2357,12 +3520,12 @@ export class GameEngine {
   }
 
   private updatePickups(dt: number) {
+    const glutton = this.save.equippedBadges.includes('glutton');
     for (let i = this.pickups.length - 1; i >= 0; i--) {
       const pk = this.pickups[i];
       pk.age += dt;
       pk.mesh.rotation.y += dt * 3.2;
 
-      // Bounce physics initially
       const groundY = this.currentMap.groundHeightAt(pk.pos.x, pk.pos.z) + 0.55;
       if (pk.pos.y > groundY || pk.vel.y > 0) {
         pk.vel.y -= 14 * dt;
@@ -2373,9 +3536,9 @@ export class GameEngine {
         }
       }
 
-      // Auto-magnetize Star Sugar & Hearts into player!
+      // Auto-magnetize Star Sugar & Hearts into player (Glutton badge doubles magnet radius!)
       const dist = pk.pos.distanceTo(this.playerPos);
-      const magnetRadius = pk.kind === 'shard' ? 3.2 : 6.2;
+      const magnetRadius = pk.kind === 'shard' ? 3.2 : glutton ? 12.4 : 6.2;
       if (pk.age > 0.25 && dist < magnetRadius) {
         _v3b.copy(this.playerPos).add(new THREE.Vector3(0, 0.7, 0));
         pk.pos.lerp(_v3b, Math.min(1, dt * (pk.kind === 'shard' ? 7 : 11)));
@@ -2386,12 +3549,12 @@ export class GameEngine {
         this.dynamicGroup.remove(pk.mesh);
         this.pickups.splice(i, 1);
         if (pk.kind === 'sugar') {
-          const val = 5;
+          const val = glutton ? 7 : 5;
           this.save.starSugar += val;
           this.sound.playPickup();
           this.addFloatingText(`+${val} 星糖`, this.playerPos, '#ffe066', 'pickup', 0.95);
         } else if (pk.kind === 'heart') {
-          const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
+          const stats = this.getPlayerStats();
           this.save.hp = Math.min(stats.maxHp, this.save.hp + 25);
           this.sound.playHeal();
           this.addFloatingText('+25 HP', this.playerPos, '#7be09b', 'pickup', 1.0);
@@ -2536,6 +3699,16 @@ export class GameEngine {
   }
 
   private updateCamera(dt: number) {
+    if (this.workshopState.celebrationActive) {
+      const ang = Math.sin(this.celebrationTimer * 0.45) * 0.42;
+      const dist = 12.8;
+      this.camera.position.set(Math.sin(ang) * dist, 7.6, 2.0 + Math.cos(ang) * dist);
+      this.camera.lookAt(0, 1.6, -1.6);
+      this.keyLight.position.set(14, 24, 12);
+      this.keyLight.target.position.set(0, 0, -1);
+      return;
+    }
+
     let targetPos = this.playerPos;
     let zoom = 1.0;
 
@@ -2564,8 +3737,8 @@ export class GameEngine {
     }
 
     const aspect = this.camera.aspect || 1;
-    const portraitBoost = aspect < 0.9 ? THREE.MathUtils.clamp(1 + (0.9 - aspect) * 0.85, 1, 1.38) : 1.0;
-    const effectiveZoom = zoom * portraitBoost;
+    const portraitBoost = aspect < 0.9 ? THREE.MathUtils.clamp(1 + (0.9 - aspect) * 0.72, 1, 1.32) : 1.0;
+    const effectiveZoom = Math.min(1.44, zoom * portraitBoost);
 
     const offset = 12.2 * effectiveZoom;
     const height = 14.5 * effectiveZoom;
@@ -2676,7 +3849,7 @@ export class GameEngine {
       }
     }
 
-    // 4. Portal proximity [E] prompt
+    // 4. Portal / Gacha / Jukebox proximity [E] prompt
     if (nearest?.kind === 'portal') {
       const p = this.projectToScreen(_v3.set(nearest.portal.x, 3.2, nearest.portal.z));
       if (p.visible) {
@@ -2684,6 +3857,32 @@ export class GameEngine {
           id: `portal_${nearest.portal.id}`,
           kind: 'hint',
           text: `[E] ${nearest.portal.label}`,
+          x: p.x,
+          y: p.y,
+          opacity: 1,
+          highlight: true,
+        });
+      }
+    } else if (nearest?.kind === 'gacha') {
+      const p = this.projectToScreen(_v3.set(-5.8, 2.8, 3.2));
+      if (p.visible) {
+        labels.push({
+          id: 'prompt_gacha',
+          kind: 'hint',
+          text: '[E] 星糖盲盒扭蛋机 (100星糖)',
+          x: p.x,
+          y: p.y,
+          opacity: 1,
+          highlight: true,
+        });
+      }
+    } else if (nearest?.kind === 'jukebox') {
+      const p = this.projectToScreen(_v3.set(0, 3.8, -4.2));
+      if (p.visible) {
+        labels.push({
+          id: 'prompt_jukebox',
+          kind: 'hint',
+          text: '[E] 八音盒点歌台 · 切换曲目与天气',
           x: p.x,
           y: p.y,
           opacity: 1,
@@ -2711,7 +3910,7 @@ export class GameEngine {
 
     // 6. Resonance Crystal "[J] 敲响共鸣水晶" hint during Cloud Whale fight
     const whale = this.enemies.find((e) => e.type === 'boss_whale' && e.state !== 'soothed');
-    if (whale) {
+    if (whale && this.crystals.length > 0) {
       for (const c of this.crystals) {
         if (c.cooldown > 0) continue;
         const p = this.projectToScreen(_v3.copy(c.pos).add(new THREE.Vector3(0, 2.8, 0)));
@@ -2747,34 +3946,60 @@ export class GameEngine {
   }
 
   private buildHudSnapshot(): HudSnapshot {
-    const stats = computePlayerStats(this.save.level, this.save.equippedWeapon, this.save.equippedHat);
+    const stats = this.getPlayerStats();
     const activeBoss = this.enemies.find((e) => e.isBoss && e.state !== 'soothed') ?? null;
     let bossInfo: BossHudInfo | null = null;
     if (activeBoss) {
-      const meta: Record<string, { name: string; sub: string; soothe?: boolean }> = {
-        boss_jelly: { name: '打嗝的巨型果冻怪', sub: '苏打草甸 · 小头目' },
-        boss_bear: { name: '打呼噜的巨型松果熊', sub: '薄荷迷雾林 · 区域守护者' },
-        boss_whale: { name: '失眠云朵鲸', sub: '糖霜钟楼 · 敲响共鸣水晶安抚它', soothe: true },
-      };
-      const m = meta[activeBoss.type] ?? { name: '梦境首领', sub: '' };
-      bossInfo = {
-        name: m.name,
-        subtitle: m.sub,
-        hp: activeBoss.hp,
-        maxHp: activeBoss.maxHp,
-        phase: activeBoss.phase,
-        maxPhase: activeBoss.maxPhase,
-        isSoothingMode: m.soothe,
-      };
+      if (activeBoss.variant) {
+        const cm = CHROMATIC_BOSS_META[activeBoss.variant];
+        bossInfo = {
+          name: cm.name,
+          subtitle: this.workshopState.active
+            ? `星糖工坊 Boss Rush · 第 ${this.workshopState.bossRushStage}/3 战`
+            : `梦境塔第 ${this.towerState.floor} 层 · ${cm.subtitle}`,
+          hp: activeBoss.hp,
+          maxHp: activeBoss.maxHp,
+          phase: activeBoss.phase,
+          maxPhase: activeBoss.maxPhase,
+        };
+      } else {
+        const meta: Record<string, { name: string; sub: string; soothe?: boolean }> = {
+          boss_jelly: { name: '打嗝的巨型果冻怪', sub: '苏打草甸 · 小头目' },
+          boss_bear: { name: '打呼噜的巨型松果熊', sub: '薄荷迷雾林 · 区域守护者' },
+          boss_whale: { name: '失眠云朵鲸', sub: '糖霜钟楼 · 敲响共鸣水晶安抚它', soothe: true },
+        };
+        const m = meta[activeBoss.type] ?? { name: '梦境首领', sub: '' };
+        bossInfo = {
+          name: m.name,
+          subtitle: m.sub,
+          hp: activeBoss.hp,
+          maxHp: activeBoss.maxHp,
+          phase: activeBoss.phase,
+          maxPhase: activeBoss.maxPhase,
+          isSoothingMode: m.soothe,
+        };
+      }
     }
 
     const nearest = !this.activeDialogue ? this.getNearestInteractable() : null;
     const unlockedChapters: ChapterId[] = ['meadow'];
-    if (this.save.gearShardsInstalled >= 1) unlockedChapters.push('forest');
-    if (this.save.gearShardsInstalled >= 2) unlockedChapters.push('clocktower');
+    if (this.save.gearShardsInstalled >= 1 || this.save.devUnlockAll) unlockedChapters.push('forest');
+    if (this.save.gearShardsInstalled >= 2 || this.save.devUnlockAll) unlockedChapters.push('clocktower');
+    if (this.save.towerBestFloor >= 15 || this.save.workshopUnlocked || this.save.devUnlockAll) {
+      unlockedChapters.push('workshop');
+    }
 
     const qText = QUEST_TEXT[this.save.questNode];
     const dashCdMax = this.save.dashUpgraded ? 0.65 : 1.0;
+    const skill1CdMax = Math.max(1.1, 4.2 * Math.pow(0.75, this.getBlessingCount('ww_cdr')));
+
+    let promptLabel: string | null = null;
+    if (nearest) {
+      if (nearest.kind === 'npc') promptLabel = `与${nearest.npc.name}对话`;
+      else if (nearest.kind === 'portal') promptLabel = nearest.portal.label;
+      else if (nearest.kind === 'gacha') promptLabel = '扭蛋机 (100星糖)';
+      else if (nearest.kind === 'jukebox') promptLabel = '八音盒点歌台';
+    }
 
     return {
       screen: this.screen,
@@ -2790,28 +4015,35 @@ export class GameEngine {
       maxHp: stats.maxHp,
       atk: stats.atk,
       starSugar: this.save.starSugar,
+      stardustCrystals: this.save.stardustCrystals,
       gearShardsInstalled: this.save.gearShardsInstalled,
       gearShardsHeld: [...this.save.gearShardsHeld],
       equippedWeapon: this.save.equippedWeapon,
       unlockedWeapons: [...this.save.unlockedWeapons],
+      awakenedWeapons: [...this.save.awakenedWeapons],
+      equippedWeaponSkin: this.save.equippedWeaponSkin,
+      unlockedWeaponSkins: [...this.save.unlockedWeaponSkins],
       equippedHat: this.save.equippedHat,
       unlockedHats: [...this.save.unlockedHats],
+      equippedTrail: this.save.equippedTrail,
+      unlockedTrails: [...this.save.unlockedTrails],
+      gachaFigurines: [...this.save.gachaFigurines],
+      unlockedBadges: [...this.save.unlockedBadges],
+      equippedBadges: [...this.save.equippedBadges],
+      plazaDecor: { ...this.save.plazaDecor },
+      unlockedDecorKeys: [...this.save.unlockedDecorKeys],
+      jukeboxTrack: this.save.jukeboxTrack,
       dashUpgraded: this.save.dashUpgraded,
       skill1Unlocked: this.save.level >= 2,
       skill2Unlocked: this.save.level >= 4,
       skill1Highlight: this.save.questNode === 'Q1_05',
       comboStep: this.comboStep,
       dashCooldownRatio: Math.min(1, this.dashCooldown / dashCdMax),
-      skill1CooldownRatio: Math.min(1, this.skill1Cooldown / 4.2),
+      skill1CooldownRatio: Math.min(1, this.skill1Cooldown / skill1CdMax),
       skill2CooldownRatio: Math.min(1, this.skill2Cooldown / 7.5),
       boss: bossInfo,
       dialogue: this.activeDialogue ? { lines: this.activeDialogue.lines, index: this.activeDialogue.index } : null,
-      activePrompt: nearest
-        ? {
-            key: 'E',
-            label: nearest.kind === 'npc' ? `与${nearest.npc.name}对话` : nearest.portal.label,
-          }
-        : null,
+      activePrompt: promptLabel ? { key: 'E', label: promptLabel } : null,
       bannerToast: this.bannerToast
         ? { text: this.bannerToast.text, subtext: this.bannerToast.subtext, accent: this.bannerToast.accent }
         : null,
@@ -2821,6 +4053,17 @@ export class GameEngine {
       endlessActive: this.endlessActive,
       endlessWave: this.endlessWave,
       endlessBestWave: this.save.endlessBestWave,
+      towerBestFloor: this.save.towerBestFloor,
+      totalPlaySeconds: Math.floor(this.save.totalPlaySeconds),
+      tower: {
+        ...this.towerState,
+        blessings: { ...this.towerState.blessings },
+        pendingBlessingChoices: [...this.towerState.pendingBlessingChoices],
+      },
+      workshop: { ...this.workshopState },
+      workshopUnlocked: this.save.towerBestFloor >= 15 || this.save.workshopUnlocked || this.save.devUnlockAll,
+      workshopCleared: this.save.workshopCleared,
+      devUnlockAll: this.save.devUnlockAll,
       muted: this.save.muted,
       canSwitchChapters: unlockedChapters.length > 1,
       unlockedChapters,

@@ -1,9 +1,13 @@
 import {
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Gamepad2,
+  Home,
   Lock,
   MessageCircle,
+  Music,
   Pause,
   Sparkles,
   Swords,
@@ -13,8 +17,8 @@ import {
   Zap,
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
-import { CHAPTER_INFO } from '../game/storyData';
-import { ChapterId, HudSnapshot } from '../game/types';
+import { BLESSINGS, CHAPTER_INFO } from '../game/storyData';
+import { BlessingId, ChapterId, HudSnapshot } from '../game/types';
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -22,6 +26,8 @@ interface GameHudProps {
   onAction: (action: 'attack' | 'dash' | 'skill1' | 'skill2' | 'interact') => void;
   onJoystick: (x: number, y: number) => void;
   onOpenWardrobe: () => void;
+  onOpenDecor: () => void;
+  onOpenJukebox: () => void;
   onToggleMute: () => void;
   onPause: () => void;
   onTravelChapter: (ch: ChapterId) => void;
@@ -87,12 +93,15 @@ export const GameHud: React.FC<GameHudProps> = ({
   onAction,
   onJoystick,
   onOpenWardrobe,
+  onOpenDecor,
+  onOpenJukebox,
   onToggleMute,
   onPause,
   onTravelChapter,
   onStartEndless,
 }) => {
   const [showChapterMenu, setShowChapterMenu] = useState(false);
+  const [questCollapsed, setQuestCollapsed] = useState(false);
 
   // Auto-enable ergonomic Dual-Thumb ARPG mode on touch screens & narrow mobile viewports
   const [showTouchPad, setShowTouchPad] = useState<boolean>(() =>
@@ -130,19 +139,63 @@ export const GameHud: React.FC<GameHudProps> = ({
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const expPct = Math.max(0, Math.min(100, (hud.exp / Math.max(1, hud.expToNext)) * 100));
 
+  const resetJoy = () => {
+    joyPointerIdRef.current = null;
+    joyOriginClientRef.current = null;
+    setJoyActive(false);
+    setJoyCenterOffset({ x: 0, y: 0 });
+    setJoyKnob({ x: 0, y: 0 });
+    onJoystick(0, 0);
+  };
+
+  // Always release joystick if dialogue opens, touchpad hides, window blurs, or component unmounts
+  const hasDialogue = Boolean(hud.dialogue);
+  useEffect(() => {
+    if (hasDialogue || !showTouchPad) {
+      resetJoy();
+    }
+  }, [hasDialogue, showTouchPad]);
+
+  useEffect(() => {
+    const onGlobalRelease = () => {
+      if (joyPointerIdRef.current !== null) {
+        resetJoy();
+      }
+    };
+    const onPointerUpGlobal = (e: PointerEvent) => {
+      if (joyPointerIdRef.current !== null && e.pointerId === joyPointerIdRef.current) {
+        resetJoy();
+      }
+    };
+    window.addEventListener('blur', onGlobalRelease);
+    document.addEventListener('visibilitychange', onGlobalRelease);
+    window.addEventListener('pointerup', onPointerUpGlobal);
+    window.addEventListener('pointercancel', onPointerUpGlobal);
+    return () => {
+      window.removeEventListener('blur', onGlobalRelease);
+      document.removeEventListener('visibilitychange', onGlobalRelease);
+      window.removeEventListener('pointerup', onPointerUpGlobal);
+      window.removeEventListener('pointercancel', onPointerUpGlobal);
+      onJoystick(0, 0);
+    };
+  }, []);
+
   const handleJoyStart = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (joyPointerIdRef.current !== null) return;
     e.preventDefault();
     e.stopPropagation();
+    // Cleanly take over even if a previous pointer somehow failed to fire pointerup on iOS Safari
     joyPointerIdRef.current = e.pointerId;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
 
     const rect = e.currentTarget.getBoundingClientRect();
     const restX = rect.left + rect.width / 2;
     const restY = rect.top + rect.height / 2;
-    // Allow dynamic floating origin within a comfortable 28px clamp around resting center
-    const offsetX = Math.max(-28, Math.min(28, e.clientX - restX));
-    const offsetY = Math.max(-28, Math.min(28, e.clientY - restY));
+    const offsetX = Math.max(-22, Math.min(22, e.clientX - restX));
+    const offsetY = Math.max(-22, Math.min(22, e.clientY - restY));
 
     joyOriginClientRef.current = { x: restX + offsetX, y: restY + offsetY };
     setJoyCenterOffset({ x: offsetX, y: offsetY });
@@ -157,18 +210,13 @@ export const GameHud: React.FC<GameHudProps> = ({
   };
 
   const handleJoyEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (joyPointerIdRef.current !== e.pointerId) return;
-    joyPointerIdRef.current = null;
-    joyOriginClientRef.current = null;
-    setJoyActive(false);
-    setJoyCenterOffset({ x: 0, y: 0 });
-    setJoyKnob({ x: 0, y: 0 });
-    onJoystick(0, 0);
+    if (joyPointerIdRef.current !== null && e.pointerId !== joyPointerIdRef.current) return;
+    resetJoy();
   };
 
   const updateJoy = (cx: number, cy: number) => {
     if (!joyOriginClientRef.current) return;
-    const maxR = 46;
+    const maxR = 42;
     const dx = cx - joyOriginClientRef.current.x;
     const dy = cy - joyOriginClientRef.current.y;
     const len = Math.hypot(dx, dy);
@@ -187,6 +235,21 @@ export const GameHud: React.FC<GameHudProps> = ({
   };
 
   const activeLine = hud.dialogue ? hud.dialogue.lines[hud.dialogue.index] : null;
+
+  /** Automatically adapt keyboard prompt strings into touch-friendly text when playing with virtual controls */
+  const formatControlText = (text: string): string => {
+    if (!showTouchPad) return text;
+    return text
+      .replace(/按\s*\[?WASD\]?/g, '滑动左摇杆')
+      .replace(/按下?\s*\[?J\]?/g, '点「挥击」')
+      .replace(/按下?\s*\[?K\]?/g, '点「冲刺」')
+      .replace(/按下?\s*\[?L\]?/g, '点「旋风」')
+      .replace(/按下?\s*\[?U\]?/g, '点「星光」')
+      .replace(/按下?\s*\[?E\]?/g, '点右侧按钮')
+      .replace(/\[E\]\s*/g, '点击 ')
+      .replace(/\[J\]\s*/g, '挥击 ')
+      .replace(/随时按\s*Esc\s*暂停或返回/g, '点右上角暂停');
+  };
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
@@ -257,7 +320,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 : 'bg-[#5c3d2e]/92 text-[#fff9ee] border border-[#f2c4cc]/60'
             }`}
           >
-            {lbl.text}
+            {formatControlText(lbl.text)}
           </div>
         );
       })}
@@ -276,13 +339,13 @@ export const GameHud: React.FC<GameHudProps> = ({
       <div
         className="flex items-start justify-between gap-2 sm:gap-4"
         style={{
-          paddingTop: 'max(0.65rem, env(safe-area-inset-top))',
-          paddingLeft: 'max(0.65rem, env(safe-area-inset-left))',
-          paddingRight: 'max(0.65rem, env(safe-area-inset-right))',
+          paddingTop: 'max(0.6rem, env(safe-area-inset-top))',
+          paddingLeft: 'max(0.6rem, env(safe-area-inset-left))',
+          paddingRight: 'max(0.6rem, env(safe-area-inset-right))',
         }}
       >
-        {/* Top-Left: Cozy Cream Status Card & Quest Tracker */}
-        <div className="flex flex-col gap-1.5 sm:gap-2.5 min-w-0 max-w-[205px] sm:max-w-[310px] md:max-w-[350px]">
+        {/* Top-Left: Cozy Cream Status Card & Collapsible Quest Tracker */}
+        <div className="flex flex-col gap-1.5 sm:gap-2 min-w-0 max-w-[196px] sm:max-w-[310px] md:max-w-[350px]">
           <div className="clay-surface rounded-[18px] sm:rounded-[22px] p-2 sm:p-3 flex items-center gap-2 sm:gap-3">
             {/* Hand-drawn Portrait Frame */}
             <div className="w-9 h-9 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-[#fdecf0] border-2 border-[#f3c4cc] flex items-center justify-center shrink-0">
@@ -294,8 +357,17 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <span className="font-mono-num text-[#d65b7d]">Lv.{hud.level}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-num">糖 {hud.starSugar}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-num text-[#b87b22]">发条 {hud.gearShardsInstalled}/3</span>
+                {hud.stardustCrystals > 0 ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-num text-[#4e90c4]">晶 {hud.stardustCrystals}</span>
+                  </>
+                ) : (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-num text-[#b87b22]">发条 {hud.gearShardsInstalled}/3</span>
+                  </>
+                )}
               </div>
 
               {/* Pastel Rainbow HP Bar */}
@@ -310,6 +382,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <span>
                   HP {hud.hp}/{hud.maxHp}
                 </span>
+                <span className="sm:hidden text-[#5b9ec0]">EXP {Math.round(expPct)}%</span>
                 <span className="hidden sm:inline">
                   EXP {hud.exp}/{hud.expToNext}
                 </span>
@@ -325,20 +398,68 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Cozy Cream Quest Tracker (compact on mobile so 3D viewport stays open) */}
-          <div className="clay-surface-soft rounded-[14px] sm:rounded-[18px] px-2.5 sm:px-4 py-1.5 sm:py-2.5 text-[11px] sm:text-xs">
+          {/* Cozy Cream Quest / Dream Tower / Workshop Tracker */}
+          <button
+            type="button"
+            onClick={() => setQuestCollapsed((v) => !v)}
+            className="pointer-events-auto text-left clay-surface-soft rounded-[14px] sm:rounded-[18px] px-2.5 sm:px-4 py-1.5 sm:py-2.5 text-[11px] sm:text-xs cursor-pointer"
+          >
             <div className="font-bold text-[#5c3d2e] flex items-center justify-between gap-1.5">
-              <span className="truncate">{hud.endlessActive ? `无尽梦境 · 第 ${hud.endlessWave} 波` : hud.questTitle}</span>
+              <span className="truncate">
+                {hud.tower.active
+                  ? `无尽梦境塔 · 第 ${hud.tower.floor} 层 (${hud.tower.themeName})`
+                  : hud.workshop.active
+                    ? hud.workshop.bossRushStage > 0
+                      ? `星糖工坊 · Boss 试炼 ${hud.workshop.bossRushStage}/3`
+                      : '隐藏章 · 星糖工坊'
+                    : hud.endlessActive
+                      ? `无尽梦境 · 第 ${hud.endlessWave} 波`
+                      : hud.questTitle}
+              </span>
               <span className="text-[10px] sm:text-[11px] font-semibold text-[#916e5a] shrink-0 hidden sm:inline">
-                {hud.chapterName.split('·')[1]?.trim()}
+                {hud.tower.active ? `最高 ${hud.towerBestFloor} 层` : hud.chapterName.split('·')[1]?.trim()}
+              </span>
+              <span className="sm:hidden text-[#9c7b67] shrink-0">
+                {questCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
               </span>
             </div>
-            <p className="text-[#7c5c4b] mt-0.5 leading-snug line-clamp-2 sm:line-clamp-none">
-              {hud.endlessActive
-                ? `最高第 ${hud.endlessBestWave} 波 · 点击右上角可暂停`
-                : hud.questObjective}
-            </p>
-          </div>
+            {!questCollapsed && (
+              <p className="text-[#7c5c4b] mt-0.5 leading-snug">
+                {hud.tower.active
+                  ? hud.tower.roomType === 'rest'
+                    ? '安全休息室 · 与团团补给后迎战守层异色 Boss'
+                    : hud.tower.roomType === 'boss'
+                      ? '异色变体 Boss 战！胜利掉落大量星糖与星尘结晶'
+                      : '清空当前层怪物后可抽取 3 选 1 流派祝福'
+                  : hud.workshop.active
+                    ? hud.workshop.bossRushStage === 0
+                      ? '与中央「发条小精灵」对话开启连续 3 场 Boss 试炼'
+                      : '连续迎战三位强化首领，每战间隔自动回血 50%'
+                    : hud.endlessActive
+                      ? `最高第 ${hud.endlessBestWave} 波 · 点右上角可暂停`
+                      : formatControlText(hud.questObjective)}
+              </p>
+            )}
+          </button>
+
+          {/* V1.1 Active Tower Blessings Strip */}
+          {hud.tower.active && Object.keys(hud.tower.blessings).length > 0 && (
+            <div className="flex flex-wrap gap-1 max-w-[260px]">
+              {(Object.entries(hud.tower.blessings) as Array<[BlessingId, number]>).map(([bid, stacks]) => {
+                const def = BLESSINGS[bid];
+                if (!def || !stacks) return null;
+                return (
+                  <span
+                    key={bid}
+                    className="text-[10px] font-bold text-white px-2 py-0.5 rounded-lg shadow-sm"
+                    style={{ backgroundColor: def.accentColor }}
+                  >
+                    {def.name}{stacks > 1 ? `×${stacks}` : ''}
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Top-Center: Desktop Boss Bar */}
@@ -369,94 +490,124 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         )}
 
-        {/* Top-Right: Cozy Cream Rounded Utility Buttons */}
-        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 relative max-w-[165px] sm:max-w-none">
-          {hud.questNode === 'ENDLESS' && !hud.endlessActive && (
+        {/* Top-Right: Tidy Single-Row Utility Capsule (zero orphan wrapping on narrow phones!) */}
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5 relative shrink-0">
+          <div className="clay-surface rounded-2xl p-1 flex items-center gap-0.5 sm:gap-1">
             <button
               type="button"
-              onClick={onStartEndless}
-              className="clay-btn-mint text-white font-bold text-[11px] sm:text-xs px-2.5 sm:px-3.5 h-10 sm:h-11 rounded-2xl flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              onClick={onOpenWardrobe}
+              title="衣橱与怪物图鉴"
+              aria-label="衣橱与怪物图鉴"
+              className="text-[#5c3d2e] font-bold text-xs w-9 h-9 sm:w-auto sm:px-3 sm:h-9 rounded-xl flex items-center justify-center gap-1.5 hover:bg-[#fffaf2] active:scale-95 transition-all cursor-pointer whitespace-nowrap"
             >
-              <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span>无尽</span>
-              <span className="hidden sm:inline">派对</span>
+              <BookOpen className="w-4 h-4 text-[#c96a84]" />
+              <span className="hidden sm:inline">衣橱/图鉴</span>
             </button>
-          )}
 
-          {hud.canSwitchChapters && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowChapterMenu((v) => !v)}
-                className="clay-surface text-[#5c3d2e] font-bold text-[11px] sm:text-xs px-2.5 sm:px-3.5 h-10 sm:h-11 rounded-2xl flex items-center gap-1 sm:gap-1.5 hover:bg-white cursor-pointer whitespace-nowrap"
-              >
-                <Compass className="w-4 h-4 text-[#d16c85]" />
-                <span className="hidden sm:inline">传送</span>
-              </button>
-              {showChapterMenu && (
-                <div className="absolute right-0 mt-2 w-48 clay-surface rounded-2xl p-1.5 flex flex-col gap-1 z-30">
-                  {hud.unlockedChapters.map((ch) => (
-                    <button
-                      key={ch}
-                      type="button"
-                      onClick={() => {
-                        setShowChapterMenu(false);
-                        onTravelChapter(ch);
-                      }}
-                      className={`text-left px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                        hud.chapter === ch ? 'bg-[#fde9ee] text-[#c75272]' : 'text-[#5c3d2e] hover:bg-[#faf0e4]'
-                      }`}
-                    >
-                      {CHAPTER_INFO[ch].name}
-                    </button>
-                  ))}
+            <button
+              type="button"
+              onClick={() => {
+                manualToggleRef.current = true;
+                setShowTouchPad((v) => !v);
+              }}
+              title={showTouchPad ? '切换键盘按键模式' : '切换手机双摇杆模式'}
+              aria-label="切换触控摇杆"
+              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all active:scale-95 cursor-pointer ${
+                showTouchPad ? 'bg-[#fdebf0] text-[#d65b7d]' : 'text-[#7c5544] hover:bg-[#fffaf2]'
+              }`}
+            >
+              <Gamepad2 className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={hud.muted ? '开启声音' : '静音'}
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-[#7c5544] hover:bg-[#fffaf2] active:scale-95 transition-all cursor-pointer"
+            >
+              {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={onPause}
+              aria-label="暂停"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-[#7c5544] hover:bg-[#fffaf2] active:scale-95 transition-all cursor-pointer"
+            >
+              <Pause className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Optional secondary row for Plaza DIY Decor, Jukebox, Dream Tower & Chapter Teleport */}
+          {!hud.tower.active && (
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {hud.chapter === 'meadow' && !hud.workshop.celebrationActive && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenDecor}
+                    title="广场小镇 DIY 装扮"
+                    className="clay-surface text-[#5c3d2e] font-bold text-[11px] px-2.5 h-8 rounded-xl flex items-center gap-1 hover:bg-white cursor-pointer whitespace-nowrap"
+                  >
+                    <Home className="w-3.5 h-3.5 text-[#d15c7c]" />
+                    <span className="hidden sm:inline">装扮</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenJukebox}
+                    title="八音盒点歌台与天气"
+                    className="clay-surface text-[#5c3d2e] font-bold text-[11px] px-2.5 h-8 rounded-xl flex items-center gap-1 hover:bg-white cursor-pointer whitespace-nowrap"
+                  >
+                    <Music className="w-3.5 h-3.5 text-[#8a65d4]" />
+                    <span className="hidden sm:inline">点歌</span>
+                  </button>
+                </>
+              )}
+
+              {(hud.gearShardsInstalled >= 3 || hud.devUnlockAll) && (
+                <button
+                  type="button"
+                  onClick={onStartEndless}
+                  className="clay-btn-mint text-white font-bold text-[11px] px-3 h-8 rounded-xl flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  梦境塔
+                </button>
+              )}
+
+              {hud.canSwitchChapters && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowChapterMenu((v) => !v)}
+                    className="clay-surface text-[#5c3d2e] font-bold text-[11px] px-3 h-8 rounded-xl flex items-center gap-1 hover:bg-white cursor-pointer whitespace-nowrap"
+                  >
+                    <Compass className="w-3.5 h-3.5 text-[#d16c85]" />
+                    <span>传送</span>
+                  </button>
+                  {showChapterMenu && (
+                    <div className="absolute right-0 mt-1.5 w-48 clay-surface rounded-2xl p-1.5 flex flex-col gap-1 z-30">
+                      {hud.unlockedChapters.map((ch) => (
+                        <button
+                          key={ch}
+                          type="button"
+                          onClick={() => {
+                            setShowChapterMenu(false);
+                            onTravelChapter(ch);
+                          }}
+                          className={`text-left px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                            hud.chapter === ch ? 'bg-[#fde9ee] text-[#c75272]' : 'text-[#5c3d2e] hover:bg-[#faf0e4]'
+                          }`}
+                        >
+                          {CHAPTER_INFO[ch].name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={onOpenWardrobe}
-            title="衣橱与怪物图鉴"
-            className="clay-surface text-[#5c3d2e] font-bold text-xs px-2.5 sm:px-3.5 h-10 sm:h-11 rounded-2xl flex items-center gap-1.5 hover:bg-white cursor-pointer whitespace-nowrap"
-          >
-            <BookOpen className="w-4 h-4 text-[#c96a84]" />
-            <span className="hidden sm:inline">衣橱/图鉴</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              manualToggleRef.current = true;
-              setShowTouchPad((v) => !v);
-            }}
-            title={showTouchPad ? '切换键盘按键模式' : '切换手机双摇杆模式'}
-            aria-label="切换触控摇杆"
-            className={`clay-surface w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center cursor-pointer ${
-              showTouchPad ? 'text-[#d65b7d] ring-2 ring-[#f3a8bc]/70' : 'text-[#7c5544]'
-            }`}
-          >
-            <Gamepad2 className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={hud.muted ? '开启声音' : '静音'}
-            className="clay-surface w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-[#7c5544] hover:bg-white cursor-pointer"
-          >
-            {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={onPause}
-            aria-label="暂停"
-            className="clay-surface w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center text-[#7c5544] hover:bg-white cursor-pointer"
-          >
-            <Pause className="w-4 h-4" />
-          </button>
         </div>
       </div>
 
@@ -487,9 +638,13 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* ==================== NON-BLOCKING BANNER TOAST ==================== */}
       {hud.bannerToast && !activeLine && (
         <div className="absolute top-32 sm:top-24 left-1/2 -translate-x-1/2 clay-surface rounded-2xl px-4 sm:px-6 py-2 sm:py-2.5 text-center max-w-[88vw] sm:max-w-md">
-          <div className="font-bold text-xs sm:text-sm md:text-base text-[#5c3d2e]">{hud.bannerToast.text}</div>
+          <div className="font-bold text-xs sm:text-sm md:text-base text-[#5c3d2e]">
+            {formatControlText(hud.bannerToast.text)}
+          </div>
           {hud.bannerToast.subtext && (
-            <div className="text-[11px] sm:text-xs text-[#84624f] mt-0.5">{hud.bannerToast.subtext}</div>
+            <div className="text-[11px] sm:text-xs text-[#84624f] mt-0.5">
+              {formatControlText(hud.bannerToast.subtext)}
+            </div>
           )}
         </div>
       )}
@@ -597,7 +752,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             className="absolute pointer-events-auto"
             style={{
               bottom: 'max(0.85rem, env(safe-area-inset-bottom))',
-              left: 'max(0.65rem, env(safe-area-inset-left))',
+              left: 'max(0.55rem, env(safe-area-inset-left))',
             }}
           >
             <div
@@ -605,40 +760,41 @@ export const GameHud: React.FC<GameHudProps> = ({
               onPointerMove={handleJoyMove}
               onPointerUp={handleJoyEnd}
               onPointerCancel={handleJoyEnd}
-              className="w-40 h-40 flex items-center justify-center touch-none cursor-grab select-none"
+              onLostPointerCapture={handleJoyEnd}
+              className="w-36 h-36 flex items-center justify-center touch-none cursor-grab select-none"
             >
               {/* Floating outer joystick base ring */}
               <div
                 style={{
                   transform: `translate3d(${joyCenterOffset.x}px, ${joyCenterOffset.y}px, 0)`,
                 }}
-                className={`relative w-32 h-32 rounded-full border-2 flex items-center justify-center transition-opacity duration-150 ${
+                className={`relative w-[116px] h-[116px] rounded-full border-2 flex items-center justify-center transition-opacity duration-150 ${
                   joyActive
-                    ? 'bg-[#fff9ee]/82 border-[#f0a8bc] shadow-[0_8px_22px_rgba(104,64,46,0.22)] opacity-100'
-                    : 'bg-[#fff9ee]/58 border-[#f2c8bc]/85 shadow-[0_6px_16px_rgba(104,64,46,0.14)] opacity-85'
+                    ? 'bg-[#fff9ee]/84 border-[#f0a8bc] shadow-[0_8px_22px_rgba(104,64,46,0.22)] opacity-100'
+                    : 'bg-[#fff9ee]/60 border-[#f2c8bc]/85 shadow-[0_6px_16px_rgba(104,64,46,0.14)] opacity-85'
                 }`}
               >
                 {/* Subtle 4-way tactile direction chevrons */}
-                <span className="absolute top-2.5 text-[10px] font-black text-[#c08d78]/70 leading-none">▲</span>
-                <span className="absolute bottom-2.5 text-[10px] font-black text-[#c08d78]/70 leading-none">▼</span>
-                <span className="absolute left-2.5 text-[10px] font-black text-[#c08d78]/70 leading-none">◀</span>
-                <span className="absolute right-2.5 text-[10px] font-black text-[#c08d78]/70 leading-none">▶</span>
+                <span className="absolute top-2 text-[9px] font-black text-[#c08d78]/70 leading-none">▲</span>
+                <span className="absolute bottom-2 text-[9px] font-black text-[#c08d78]/70 leading-none">▼</span>
+                <span className="absolute left-2 text-[9px] font-black text-[#c08d78]/70 leading-none">◀</span>
+                <span className="absolute right-2 text-[9px] font-black text-[#c08d78]/70 leading-none">▶</span>
 
                 {/* Inner guide ring */}
-                <div className="w-16 h-16 rounded-full border border-[#eac6ba]/60 pointer-events-none" />
+                <div className="w-14 h-14 rounded-full border border-[#eac6ba]/60 pointer-events-none" />
 
                 {/* Coral-pink tactile thumbstick knob */}
                 <div
                   style={{ transform: `translate3d(${joyKnob.x}px, ${joyKnob.y}px, 0)` }}
-                  className="absolute w-14 h-14 rounded-full bg-gradient-to-b from-[#ff9cb9] to-[#e6688e] border-[2.5px] border-[#fffaf2] shadow-[0_4px_12px_rgba(182,66,102,0.38)] pointer-events-none"
+                  className="absolute w-12 h-12 rounded-full bg-gradient-to-b from-[#ff9cb9] to-[#e6688e] border-[2.5px] border-[#fffaf2] shadow-[0_4px_12px_rgba(182,66,102,0.38)] pointer-events-none"
                 />
               </div>
             </div>
           </div>
 
-          {/* RIGHT THUMB ZONE: Ergonomic ARPG Action Arc */}
+          {/* RIGHT THUMB ZONE: Compact Ergonomic ARPG Action Arc anchored cleanly at bottom-right */}
           <div
-            className="absolute pointer-events-none w-[224px] h-[222px]"
+            className="absolute pointer-events-none w-[186px] h-[210px]"
             style={{
               bottom: 'max(0.85rem, env(safe-area-inset-bottom))',
               right: 'max(0.65rem, env(safe-area-inset-right))',
@@ -649,31 +805,32 @@ export const GameHud: React.FC<GameHudProps> = ({
               <button
                 type="button"
                 onPointerDown={fireTouchAction('interact')}
-                className="pointer-events-auto touch-pad-btn clay-btn-mint absolute right-1 bottom-[174px] text-white font-bold text-xs px-4 h-11 rounded-full flex items-center gap-1.5 whitespace-nowrap shadow-lg cursor-pointer"
+                style={{ position: 'absolute', right: 4, bottom: 168 }}
+                className="pointer-events-auto touch-pad-btn clay-btn-mint text-white font-bold text-xs px-3.5 h-10 rounded-full flex items-center gap-1.5 whitespace-nowrap shadow-lg cursor-pointer"
               >
                 <MessageCircle className="w-4 h-4 shrink-0" />
                 <span>{hud.activePrompt.label}</span>
               </button>
             )}
 
-            {/* Skill 2: Starlight Call (Top-Right orbit, 90° above Attack) */}
+            {/* Skill 2: Starlight Call (Top-Right orbit, directly above Attack) */}
             <TouchArcButton
-              style={{ right: 14, bottom: 98 }}
-              size={58}
+              style={{ position: 'absolute', right: 12, bottom: 100 }}
+              size={52}
               label="星光"
               lockText="Lv.4"
               unlocked={hud.skill2Unlocked}
               cooldownRatio={hud.skill2CooldownRatio}
               gradient="from-[#b89cf6] to-[#8762d6]"
               ringColor="border-[#efe6ff]"
-              icon={<Sparkles className="w-5 h-5" />}
+              icon={<Sparkles className="w-4 h-4" />}
               onPointerDown={fireTouchAction('skill2')}
             />
 
-            {/* Skill 1: Whirlwind Spin (Upper-Left 135° orbit) */}
+            {/* Skill 1: Whirlwind Spin (Upper-Left 135° orbit from Attack) */}
             <TouchArcButton
-              style={{ right: 86, bottom: 78 }}
-              size={58}
+              style={{ position: 'absolute', right: 80, bottom: 78 }}
+              size={52}
               label="旋风"
               lockText="Lv.2"
               unlocked={hud.skill1Unlocked}
@@ -681,36 +838,36 @@ export const GameHud: React.FC<GameHudProps> = ({
               cooldownRatio={hud.skill1CooldownRatio}
               gradient="from-[#f8c460] to-[#d98727]"
               ringColor="border-[#fff4da]"
-              icon={<Wind className="w-5 h-5" />}
+              icon={<Wind className="w-4 h-4" />}
               onPointerDown={fireTouchAction('skill1')}
             />
 
-            {/* Dash / Dodge (Lower-Left of Attack, easy thumb slide) */}
+            {/* Dash / Dodge (Lower-Left beside Attack for instant thumb flick) */}
             <TouchArcButton
-              style={{ right: 96, bottom: 6 }}
-              size={60}
+              style={{ position: 'absolute', right: 96, bottom: 10 }}
+              size={56}
               label={hud.dashUpgraded ? '疾步' : '冲刺'}
               unlocked={true}
               cooldownRatio={hud.dashCooldownRatio}
               gradient="from-[#75d2ee] to-[#3f9fc4]"
               ringColor="border-[#e6faff]"
-              icon={<Zap className="w-5 h-5" />}
+              icon={<Zap className="w-4 h-4" />}
               onPointerDown={fireTouchAction('dash')}
             />
 
-            {/* Primary Attack Button (Large Candy-Pink Anchor at Bottom-Right) */}
+            {/* Primary Attack Button: Large Glossy Candy-Pink Anchor fixed strictly at Bottom-Right */}
             <button
               type="button"
               onPointerDown={fireTouchAction('attack')}
               disabled={hud.equippedWeapon === 'none'}
-              style={{ right: 4, bottom: 4, width: 84, height: 84 }}
-              className={`pointer-events-auto touch-pad-btn absolute rounded-full flex flex-col items-center justify-center border-[3px] cursor-pointer ${
+              style={{ position: 'absolute', right: 4, bottom: 4, width: 82, height: 82 }}
+              className={`pointer-events-auto touch-pad-btn rounded-full flex flex-col items-center justify-center border-[3px] cursor-pointer ${
                 hud.equippedWeapon !== 'none'
                   ? 'clay-btn-primary text-white'
                   : 'bg-[#e9ddd2]/85 border-[#f8efe6] text-[#9c8273] opacity-70 cursor-not-allowed'
               }`}
             >
-              <Swords className="w-7 h-7 drop-shadow-sm" />
+              <Swords className="w-6 h-6 drop-shadow-sm" />
               <span className="text-[11px] font-black mt-0.5 leading-none">
                 {hud.equippedWeapon === 'none'
                   ? '先找村长'

@@ -1,6 +1,17 @@
 import * as THREE from 'three';
 import { MaterialLibrary } from './materials';
-import { EnemyType, HatId, NpcId, WeaponId } from './types';
+import { CHROMATIC_BOSS_META, WEAPON_SKINS } from './storyData';
+import {
+  ChromaticBossVariant,
+  EnemyType,
+  FigurineId,
+  HatId,
+  NpcId,
+  PlazaDecorStyle,
+  PlazaSlotId,
+  WeaponId,
+  WeaponSkinId,
+} from './types';
 
 /**
  * Composite 3-12+ part procedural diorama models across all 3 chapters:
@@ -129,7 +140,7 @@ export interface PlayerRig {
   hatAnchor: THREE.Group;
   slashArc: THREE.Mesh;
   whirlwindRing: THREE.Mesh;
-  setWeapon: (weapon: WeaponId) => void;
+  setWeapon: (weapon: WeaponId, skin?: WeaponSkinId, awakened?: boolean) => void;
   setHat: (hat: HatId) => void;
 }
 
@@ -272,42 +283,73 @@ export function createPlayerRig(mats: MaterialLibrary): PlayerRig {
   whirlwindRing.position.y = 0.8;
   root.add(whirlwindRing);
 
-  const buildWeaponMesh = (weapon: WeaponId) => {
+  const buildWeaponMesh = (weapon: WeaponId, skin: WeaponSkinId = 'default', awakened = false) => {
     weaponAnchor.clear();
     if (weapon === 'none') return;
 
+    const skinColor = WEAPON_SKINS[skin]?.colorHex ?? 0xffffff;
+    const hasSkin = skin !== 'default';
+    const skinEmissive = skin === 'aurora_gold' ? 0xf5c842 : skin === 'mint_crystal' ? 0x45d4a8 : skin === 'sakura' ? 0xf580ad : 0x000000;
+
     if (weapon === 'spoon') {
-      const woodMat = mats.woodPainted(0xc4854f);
+      const woodMat = awakened
+        ? mats.gold()
+        : hasSkin
+          ? mats.candy(skinColor, skinEmissive, 0.24)
+          : mats.woodPainted(0xc4854f);
       const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.068, 1.2, 10), woodMat);
       handle.position.y = 0.46;
       handle.rotation.x = Math.PI * 0.25;
       handle.castShadow = true;
       weaponAnchor.add(handle);
 
-      const bowl = new THREE.Mesh(new THREE.SphereGeometry(0.26, 14, 12), woodMat);
+      const bowl = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 12), woodMat);
       bowl.scale.set(0.88, 1.28, 0.42);
       bowl.position.set(0, 0.96, 0.5);
       bowl.rotation.x = Math.PI * 0.25;
       bowl.castShadow = true;
       weaponAnchor.add(bowl);
 
-      const innerBowl = new THREE.Mesh(new THREE.SphereGeometry(0.19, 12, 10), mats.clay(0x9d6436, 0.84));
+      const innerBowl = new THREE.Mesh(
+        new THREE.SphereGeometry(0.19, 12, 10),
+        awakened ? mats.candy(0xfff4c2, 0xffd54f, 0.55) : mats.clay(hasSkin ? 0xfff4f8 : 0x9d6436, 0.8)
+      );
       innerBowl.scale.set(0.82, 1.12, 0.22);
       innerBowl.position.set(0, 0.98, 0.56);
       innerBowl.rotation.x = Math.PI * 0.25;
       weaponAnchor.add(innerBowl);
 
-      const ribbon = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.03, 8, 12), mats.clay(0xee859f));
+      const ribbon = new THREE.Mesh(
+        new THREE.TorusGeometry(0.095, 0.032, 8, 12),
+        awakened ? mats.candy(0xffe07d, 0xffb830, 0.5) : mats.clay(0xee859f)
+      );
       ribbon.position.set(0, 0.42, 0.04);
       weaponAnchor.add(ribbon);
+
+      if (awakened) {
+        const starCrest = new THREE.Mesh(createStarGeometry(0.18, 0.08, 0.05), mats.starFinial());
+        starCrest.position.set(0, 1.16, 0.62);
+        weaponAnchor.add(starCrest);
+        const glow = createGlowSprite(mats, 0xffe07a, 1.35, 0.55);
+        glow.position.set(0, 1.0, 0.54);
+        weaponAnchor.add(glow);
+      }
     } else if (weapon === 'lollipop') {
-      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.28, 10), mats.clay(0xfffaf2, 0.75));
+      const stick = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.055, 1.28, 10),
+        awakened ? mats.gold() : mats.clay(0xfffaf2, 0.75)
+      );
       stick.position.y = 0.52;
       stick.rotation.x = Math.PI * 0.25;
       stick.castShadow = true;
       weaponAnchor.add(stick);
 
-      const headCandy = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.22, 18), mats.candy(0xf6729c, 0xd83b72, 0.14));
+      const headColor = hasSkin ? skinColor : awakened ? 0xff70b5 : 0xf6729c;
+      const headEm = awakened ? 0xff4fa8 : hasSkin ? skinEmissive : 0xd83b72;
+      const headCandy = new THREE.Mesh(
+        new THREE.CylinderGeometry(awakened ? 0.43 : 0.38, awakened ? 0.43 : 0.38, 0.24, 18),
+        mats.candy(headColor, headEm, awakened ? 0.35 : 0.16)
+      );
       headCandy.rotation.z = Math.PI / 2;
       headCandy.position.set(0, 1.0, 0.52);
       headCandy.castShadow = true;
@@ -315,21 +357,47 @@ export function createPlayerRig(mats: MaterialLibrary): PlayerRig {
 
       const swirl = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.055, 8, 18), mats.clay(0xfff9f0, 0.74));
       swirl.rotation.y = Math.PI / 2;
-      swirl.position.set(0.11, 1.0, 0.52);
+      swirl.position.set(0.12, 1.0, 0.52);
       weaponAnchor.add(swirl);
+
+      if (awakened) {
+        // Popping sugar crystal studs + vibrant starlight aura
+        const popColors = [0x8ef0ff, 0xffe46b, 0xffa6d8, 0xa8f5b8];
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2;
+          const crystal = new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.085, 0),
+            mats.candy(popColors[i % popColors.length], popColors[i % popColors.length], 0.65)
+          );
+          crystal.position.set(0, 1.0 + Math.cos(a) * 0.42, 0.52 + Math.sin(a) * 0.42);
+          weaponAnchor.add(crystal);
+        }
+        const glow = createGlowSprite(mats, 0xff94d2, 1.5, 0.55);
+        glow.position.set(0, 1.0, 0.52);
+        weaponAnchor.add(glow);
+      }
     } else if (weapon === 'starwand') {
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 1.38, 10), mats.gold());
+      const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.045, 0.06, 1.38, 10),
+        hasSkin ? mats.candy(skinColor, skinEmissive, 0.28) : mats.gold()
+      );
       shaft.position.y = 0.58;
       shaft.rotation.x = Math.PI * 0.25;
       shaft.castShadow = true;
       weaponAnchor.add(shaft);
 
-      const star = new THREE.Mesh(createStarGeometry(0.38, 0.17, 0.12), mats.gold());
+      const star = new THREE.Mesh(
+        createStarGeometry(0.38, 0.17, 0.12),
+        hasSkin ? mats.candy(skinColor, skinEmissive, 0.45) : mats.gold()
+      );
       star.position.set(0, 1.14, 0.58);
       star.castShadow = true;
       weaponAnchor.add(star);
 
-      const halo = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.035, 8, 22), mats.candy(0x9ee3ff, 0x56c6f5, 0.45));
+      const halo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.44, 0.035, 8, 22),
+        mats.candy(hasSkin ? skinColor : 0x9ee3ff, hasSkin ? skinEmissive : 0x56c6f5, 0.48)
+      );
       halo.position.set(0, 1.14, 0.58);
       weaponAnchor.add(halo);
     }
@@ -375,6 +443,40 @@ export function createPlayerRig(mats: MaterialLibrary): PlayerRig {
         inner.rotation.z = -side * 0.3;
         hatAnchor.add(inner);
       });
+    } else if (hat === 'bow') {
+      const bowMat = mats.candy(0xff84ad, 0xe85186, 0.16);
+      const knot = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), mats.candy(0xfff2f6, 0xff9ec0, 0.12));
+      knot.position.set(0, 0.11, 0.12);
+      hatAnchor.add(knot);
+      [-1, 1].forEach((side) => {
+        const loop = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), bowMat);
+        loop.scale.set(1.25, 0.75, 0.55);
+        loop.position.set(side * 0.22, 0.16, 0.1);
+        loop.rotation.z = -side * 0.28;
+        loop.castShadow = true;
+        hatAnchor.add(loop);
+
+        const tail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 0.04), bowMat);
+        tail.position.set(side * 0.12, 0.0, 0.14);
+        tail.rotation.z = side * 0.38;
+        hatAnchor.add(tail);
+      });
+    } else if (hat === 'starclip') {
+      const star = new THREE.Mesh(createStarGeometry(0.24, 0.11, 0.07), mats.starFinial());
+      star.position.set(0.26, 0.08, 0.26);
+      star.rotation.z = -0.35;
+      star.rotation.y = 0.45;
+      star.castShadow = true;
+      hatAnchor.add(star);
+
+      const miniStar = new THREE.Mesh(createStarGeometry(0.12, 0.055, 0.04), mats.candy(0x9ee8ff, 0x52c8ff, 0.5));
+      miniStar.position.set(0.4, -0.02, 0.18);
+      miniStar.rotation.y = 0.6;
+      hatAnchor.add(miniStar);
+
+      const glow = createGlowSprite(mats, 0xffe680, 1.0, 0.48);
+      glow.position.set(0.26, 0.08, 0.26);
+      hatAnchor.add(glow);
     } else if (hat === 'crown') {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.22, 12), mats.gold());
       base.position.y = 0.1;
@@ -394,6 +496,44 @@ export function createPlayerRig(mats: MaterialLibrary): PlayerRig {
         gem.position.set(Math.cos(a) * 0.22, 0.12, Math.sin(a) * 0.22);
         hatAnchor.add(gem);
       }
+    } else if (hat === 'goldcrown') {
+      // True Ending Ultimate Crown: Radiant grand golden crown + starlight halo + floating star finial
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.23, 0.28, 16), mats.starFinial());
+      base.position.y = 0.13;
+      base.castShadow = true;
+      hatAnchor.add(base);
+
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.045, 8, 20), mats.gold());
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.02;
+      hatAnchor.add(rim);
+
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.22, 8), mats.starFinial());
+        tip.position.set(Math.cos(a) * 0.24, 0.33, Math.sin(a) * 0.24);
+        hatAnchor.add(tip);
+
+        const gem = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.055, 0),
+          mats.candy(i % 2 === 0 ? 0xff7eb6 : 0x80ecff, i % 2 === 0 ? 0xff4fa0 : 0x38d8ff, 0.65)
+        );
+        gem.position.set(Math.cos(a) * 0.27, 0.15, Math.sin(a) * 0.27);
+        hatAnchor.add(gem);
+      }
+
+      const halo = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.028, 8, 24), mats.candy(0xfff0a0, 0xffd040, 0.8));
+      halo.rotation.x = Math.PI / 2;
+      halo.position.y = 0.38;
+      hatAnchor.add(halo);
+
+      const topStar = new THREE.Mesh(createStarGeometry(0.16, 0.07, 0.05), mats.starFinial());
+      topStar.position.y = 0.56;
+      hatAnchor.add(topStar);
+
+      const crownGlow = createGlowSprite(mats, 0xffe484, 1.55, 0.62);
+      crownGlow.position.y = 0.34;
+      hatAnchor.add(crownGlow);
     }
   };
 
@@ -581,6 +721,42 @@ export function createNpcModel(kind: NpcId, mats: MaterialLibrary): THREE.Group 
     const hHead = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.18, 0.18), mats.clay(0x525d73, 0.72));
     hHead.position.set(0.62, 1.1, 0.38);
     group.add(hHead);
+  } else if (kind === 'clockwork_sprite') {
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.46, 18, 16), mats.candy(0xfff2c6, 0xffd066, 0.32));
+    body.position.y = 1.22;
+    body.castShadow = true;
+    group.add(body);
+
+    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.45, 12), mats.candy(0xf594b8, 0xd85a8a, 0.2));
+    hat.position.set(0, 1.76, 0);
+    hat.rotation.z = 0.18;
+    group.add(hat);
+
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.035, 8, 20), mats.gold());
+    halo.rotation.x = Math.PI / 2;
+    halo.position.y = 2.02;
+    group.add(halo);
+
+    [-1, 1].forEach((s) => {
+      const wing = new THREE.Mesh(createGearGeometry(0.36, 0.25, 8, 0.05), mats.gold());
+      wing.position.set(s * 0.56, 1.32, -0.18);
+      wing.rotation.y = s * 0.35;
+      group.add(wing);
+    });
+
+    const wand = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.65, 8), mats.gold());
+    wand.position.set(0.48, 1.15, 0.22);
+    wand.rotation.z = -0.35;
+    group.add(wand);
+    const wandStar = new THREE.Mesh(createStarGeometry(0.14, 0.06, 0.04), mats.starFinial());
+    wandStar.position.set(0.6, 1.46, 0.22);
+    group.add(wandStar);
+
+    const glow = createGlowSprite(mats, 0xffe28a, 2.2, 0.58);
+    glow.position.y = 1.3;
+    group.add(glow);
+
+    addCuteEyes(group, mats, 1.24, 0.43, 0.15, 0.95, false);
   } else {
     const furMat = mats.wool(0xfef7f4);
     const dressMat = mats.clay(0xf2b5c8, 0.8);
@@ -616,7 +792,11 @@ export function createNpcModel(kind: NpcId, mats: MaterialLibrary): THREE.Group 
   return group;
 }
 
-export function createEnemyModel(type: EnemyType, mats: MaterialLibrary): THREE.Group {
+export function createEnemyModel(
+  type: EnemyType,
+  mats: MaterialLibrary,
+  variant?: ChromaticBossVariant
+): THREE.Group {
   const group = new THREE.Group();
 
   if (type === 'slime') {
@@ -901,6 +1081,36 @@ export function createEnemyModel(type: EnemyType, mats: MaterialLibrary): THREE.
     group.add(coreGear);
 
     addCuteEyes(group, mats, 3.15, 2.15, 0.82, 2.1, false);
+  }
+
+  // Apply Chromatic Boss Variant tinting + luminous aura for Dream Tower Floor 5 Bosses
+  if (variant && CHROMATIC_BOSS_META[variant]) {
+    const meta = CHROMATIC_BOSS_META[variant];
+    const bodyTint = new THREE.Color(meta.bodyColor);
+    const accentTint = new THREE.Color(meta.accentColor);
+    const emissiveTint = new THREE.Color(meta.emissiveColor);
+    let meshIdx = 0;
+
+    group.traverse((child) => {
+      if (!(child instanceof THREE.Mesh)) return;
+      if (child.material === mats.contactShadowMat) return;
+      const mat = child.material;
+      if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial) {
+        // Keep dark eyes & white eye shines crisp
+        const hex = mat.color.getHex();
+        if (hex === 0x3a251c || hex === 0xffffff || hex === 0xf69ca6) return;
+        const cloned = mat.clone();
+        cloned.color.lerp(meshIdx % 3 === 0 ? bodyTint : accentTint, 0.72);
+        cloned.emissive.copy(emissiveTint);
+        cloned.emissiveIntensity = Math.max(cloned.emissiveIntensity, 0.28);
+        child.material = cloned;
+        meshIdx++;
+      }
+    });
+
+    const aura = createGlowSprite(mats, meta.emissiveColor, type === 'boss_whale' ? 6.4 : 4.8, 0.48);
+    aura.position.y = type === 'boss_whale' ? 3.2 : 1.9;
+    group.add(aura);
   }
 
   return group;
@@ -1586,4 +1796,414 @@ export function createPortalArch(mats: MaterialLibrary, color: number): THREE.Gr
   star.position.y = 3.7;
   g.add(star);
   return g;
+}
+
+/**
+ * V1.2: Cute Macaron-Pink 3D Transparent Globe Capsule Gacha Machine for Meadow Plaza
+ */
+export function createGachaMachineModel(mats: MaterialLibrary): THREE.Group {
+  const g = new THREE.Group();
+  addContactShadow(g, mats, 1.25);
+
+  // Cream porcelain base pedestal
+  const feet = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.94, 0.24, 20), mats.clay(0xfff5e4, 0.78));
+  feet.position.y = 0.12;
+  feet.castShadow = true;
+  feet.receiveShadow = true;
+  g.add(feet);
+
+  // Macaron pink lower cabinet body
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.82, 1.08, 22), mats.clay(0xf7a4be, 0.72));
+  body.position.y = 0.78;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  // Gold collar rings
+  [0.26, 1.32].forEach((y) => {
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.78, 0.065, 10, 26), mats.gold());
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = y;
+    g.add(rim);
+  });
+
+  // Coin slot & dispenser chute on front
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.78, 0.12), mats.clay(0xfff8ec, 0.74));
+  plate.position.set(0, 0.78, 0.74);
+  g.add(plate);
+
+  const chute = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.26, 0.16), mats.clay(0x7c5a4a, 0.8));
+  chute.position.set(0, 0.48, 0.78);
+  g.add(chute);
+
+  // Golden twist crank handle (animated on pull!)
+  const crank = new THREE.Group();
+  crank.name = 'gachaCrank';
+  crank.position.set(0, 0.92, 0.84);
+  const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.08, 16), mats.gold());
+  knob.rotation.x = Math.PI / 2;
+  crank.add(knob);
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.065, 0.07), mats.gold());
+  bar.position.z = 0.05;
+  crank.add(bar);
+  g.add(crank);
+
+  // 14 Colorful pastel capsules tumbling inside the transparent dome!
+  const capsuleColors = [0xff8ab5, 0x86defa, 0xffe06b, 0xa8ecc0, 0xd4b2ff, 0xffb38a];
+  const capPositions: Array<[number, number, number]> = [
+    [0, 1.62, 0],
+    [-0.36, 1.65, 0.24],
+    [0.36, 1.66, 0.22],
+    [-0.28, 1.64, -0.32],
+    [0.32, 1.68, -0.28],
+    [0, 1.92, 0.34],
+    [-0.38, 1.94, -0.05],
+    [0.38, 1.96, -0.06],
+    [0.04, 1.95, -0.36],
+    [-0.18, 2.2, 0.14],
+    [0.22, 2.18, 0.12],
+    [0, 2.24, -0.18],
+  ];
+  capPositions.forEach(([cx, cy, cz], idx) => {
+    const capGroup = new THREE.Group();
+    capGroup.position.set(cx, cy, cz);
+    capGroup.rotation.set(idx * 0.7, idx * 1.1, idx * 0.5);
+    const topHalf = new THREE.Mesh(
+      new THREE.SphereGeometry(0.19, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
+      mats.candy(capsuleColors[idx % capsuleColors.length])
+    );
+    const botHalf = new THREE.Mesh(
+      new THREE.SphereGeometry(0.19, 10, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+      mats.clay(0xfffaf0, 0.65)
+    );
+    capGroup.add(topHalf);
+    capGroup.add(botHalf);
+    g.add(capGroup);
+  });
+
+  // Transparent crystal glass globe
+  const glassDome = new THREE.Mesh(
+    new THREE.SphereGeometry(0.84, 24, 18),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.08,
+      metalness: 0.0,
+      transmission: 0.78,
+      transparent: true,
+      opacity: 0.42,
+      ior: 1.45,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      depthWrite: false,
+    })
+  );
+  glassDome.position.y = 2.04;
+  glassDome.renderOrder = 3;
+  g.add(glassDome);
+
+  // Cute macaron cap & golden star finial on top
+  const topCap = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.46, 0.22, 16), mats.clay(0xf7a4be, 0.72));
+  topCap.position.y = 2.86;
+  topCap.castShadow = true;
+  g.add(topCap);
+
+  const finial = new THREE.Mesh(createStarGeometry(0.28, 0.12, 0.08), mats.starFinial());
+  finial.position.y = 3.16;
+  g.add(finial);
+
+  const glow = createGlowSprite(mats, 0xffd2e6, 2.0, 0.35);
+  glow.position.y = 2.15;
+  g.add(glow);
+
+  return g;
+}
+
+/**
+ * V1.2: 6 DIY Plaza Decor Props x 3 Styles (classic / pastel / starlight)
+ */
+export function createPlazaDecorProp(
+  slotId: PlazaSlotId,
+  style: PlazaDecorStyle,
+  mats: MaterialLibrary
+): THREE.Group | null {
+  if (style === 'none') return null;
+
+  const g = new THREE.Group();
+  const palette =
+    style === 'classic'
+      ? { primary: 0xf4e3c8, secondary: 0xc28a58, accent: 0xffe078, emissive: 0xffc048 }
+      : style === 'pastel'
+        ? { primary: 0xf9b4cb, secondary: 0x9ce2f2, accent: 0xffe696, emissive: 0xff88b8 }
+        : { primary: 0xb7c2ff, secondary: 0xffe07d, accent: 0x8ef2ff, emissive: 0x76b8ff };
+
+  const primaryMat = mats.clay(palette.primary, 0.76);
+  const secondaryMat = style === 'starlight' ? mats.gold() : mats.woodPainted(palette.secondary);
+  const accentMat = mats.candy(palette.accent, palette.emissive, style === 'starlight' ? 0.65 : 0.35);
+
+  if (slotId === 'lamp') {
+    addContactShadow(g, mats, 0.7);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 0.36, 12), primaryMat);
+    base.position.y = 0.18;
+    base.castShadow = true;
+    g.add(base);
+
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 2.45, 10), secondaryMat);
+    pole.position.y = 1.48;
+    pole.castShadow = true;
+    g.add(pole);
+
+    const arm = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.055, 8, 14, Math.PI), secondaryMat);
+    arm.position.set(0.3, 2.62, 0);
+    g.add(arm);
+
+    const bulb = new THREE.Mesh(createStarGeometry(0.28, 0.13, 0.12), accentMat);
+    bulb.position.set(0.6, 2.42, 0);
+    g.add(bulb);
+
+    const glow = createGlowSprite(mats, palette.accent, 2.1, 0.52);
+    glow.position.set(0.6, 2.42, 0);
+    glow.name = 'plazaLampGlow';
+    g.add(glow);
+
+    const pt = new THREE.PointLight(palette.accent, 0.7, 13, 1.5);
+    pt.position.set(0.6, 2.45, 0);
+    pt.name = 'plazaLampLight';
+    g.add(pt);
+  } else if (slotId === 'flowerbed') {
+    addContactShadow(g, mats, 1.25);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.22, 0.42, 18), primaryMat);
+    rim.position.y = 0.21;
+    rim.castShadow = true;
+    rim.receiveShadow = true;
+    g.add(rim);
+
+    const soil = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.38, 16), mats.clay(0x7c583c, 0.9));
+    soil.position.y = 0.26;
+    g.add(soil);
+
+    const foliage = new THREE.Mesh(new THREE.SphereGeometry(0.86, 12, 8), mats.clay(0x6fb856, 0.84));
+    foliage.scale.set(1.05, 0.48, 1.05);
+    foliage.position.y = 0.56;
+    g.add(foliage);
+
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2;
+      const r = i === 0 ? 0 : 0.55;
+      const fl = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), i % 2 === 0 ? accentMat : mats.clay(0xfffaf0, 0.7));
+      fl.position.set(Math.cos(a) * r, 0.84 + (i === 0 ? 0.16 : 0), Math.sin(a) * r);
+      g.add(fl);
+    }
+  } else if (slotId === 'bench') {
+    addContactShadow(g, mats, 1.3);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.16, 0.72), secondaryMat);
+    seat.position.y = 0.55;
+    seat.castShadow = true;
+    seat.receiveShadow = true;
+    g.add(seat);
+
+    const back = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.55, 0.14), primaryMat);
+    back.position.set(0, 0.95, -0.3);
+    back.rotation.x = -0.14;
+    back.castShadow = true;
+    g.add(back);
+
+    [-0.78, 0.78].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.55, 0.66), primaryMat);
+      leg.position.set(lx, 0.27, 0);
+      leg.castShadow = true;
+      g.add(leg);
+    });
+
+    const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.18, 0.44), accentMat);
+    cushion.position.set(-0.45, 0.72, 0.02);
+    cushion.rotation.y = 0.16;
+    g.add(cushion);
+  } else if (slotId === 'balloons') {
+    addContactShadow(g, mats, 0.85);
+    const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.58, 0.42, 14), primaryMat);
+    stand.position.y = 0.21;
+    stand.castShadow = true;
+    g.add(stand);
+
+    const balloonCols =
+      style === 'classic'
+        ? [0xf9b2c8, 0x9adff2, 0xffe482]
+        : style === 'pastel'
+          ? [0xff8ab8, 0xa8ecc0, 0xd8b5ff]
+          : [0x8ef0ff, 0xffe27a, 0xc9a0ff];
+
+    balloonCols.forEach((col, i) => {
+      const a = (i / 3) * Math.PI * 2;
+      const bx = Math.cos(a) * 0.34;
+      const bz = Math.sin(a) * 0.34;
+      const by = 1.85 + i * 0.26;
+      const str = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, by - 0.35, 6), mats.clay(0xf5e8d6));
+      str.position.set(bx * 0.55, 0.35 + (by - 0.35) * 0.5, bz * 0.55);
+      g.add(str);
+
+      const bal = new THREE.Mesh(new THREE.SphereGeometry(0.38, 14, 12), mats.candy(col, col, style === 'starlight' ? 0.35 : 0.1));
+      bal.scale.set(0.95, 1.15, 0.95);
+      bal.position.set(bx, by, bz);
+      bal.castShadow = true;
+      g.add(bal);
+    });
+  } else if (slotId === 'stall') {
+    addContactShadow(g, mats, 1.45);
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.92, 1.0), secondaryMat);
+    counter.position.y = 0.46;
+    counter.castShadow = true;
+    counter.receiveShadow = true;
+    g.add(counter);
+
+    [-0.84, 0.84].forEach((px) => {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.45, 8), mats.clay(0xfff7ea));
+      pole.position.set(px, 1.55, -0.35);
+      g.add(pole);
+    });
+
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.24, 1.25), primaryMat);
+    canopy.position.set(0, 2.24, 0);
+    canopy.rotation.x = 0.15;
+    canopy.castShadow = true;
+    g.add(canopy);
+
+    // Cute cupcakes on counter
+    [-0.5, 0, 0.5].forEach((cx, idx) => {
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.16, 10), mats.clay(0xe5b27e));
+      cup.position.set(cx, 1.0, 0.1);
+      g.add(cup);
+      const icing = new THREE.Mesh(
+        new THREE.SphereGeometry(0.17, 10, 8),
+        idx === 1 ? accentMat : mats.candy(idx === 0 ? 0xff9ec2 : 0x9ce2f2)
+      );
+      icing.position.set(cx, 1.14, 0.1);
+      g.add(icing);
+    });
+  } else if (slotId === 'fountain') {
+    addContactShadow(g, mats, 1.55);
+    const basin = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.48, 0.44, 24), primaryMat);
+    basin.position.y = 0.22;
+    basin.castShadow = true;
+    basin.receiveShadow = true;
+    g.add(basin);
+
+    const water = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.16, 1.16, 0.36, 22),
+      mats.candy(0x88e4fa, 0x3dc6f0, 0.25)
+    );
+    water.position.y = 0.29;
+    g.add(water);
+
+    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 1.25, 14), primaryMat);
+    spire.position.y = 0.88;
+    spire.castShadow = true;
+    g.add(spire);
+
+    const upperBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.34, 0.24, 18), secondaryMat);
+    upperBowl.position.y = 1.42;
+    g.add(upperBowl);
+
+    const starJet = new THREE.Mesh(createStarGeometry(0.32, 0.14, 0.1), accentMat);
+    starJet.position.y = 1.88;
+    g.add(starJet);
+  }
+
+  return g;
+}
+
+/**
+ * V1.3 Chapter 4 Workshop: Giant rotating brass gear wall sculpture
+ */
+export function createWorkshopGearWall(mats: MaterialLibrary, radius = 3.2): THREE.Group {
+  const g = new THREE.Group();
+  const gear = new THREE.Mesh(createGearGeometry(radius, radius * 0.78, 14, 0.32), mats.gold());
+  gear.castShadow = true;
+  gear.receiveShadow = true;
+  g.add(gear);
+
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.26, radius * 0.26, 0.46, 16), mats.brassDark());
+  hub.rotation.x = Math.PI / 2;
+  g.add(hub);
+  return g;
+}
+
+/**
+ * V1.3 Chapter 4 Workshop: Floating luminous star-sugar glass jar
+ */
+export function createGlowingCandyJar(mats: MaterialLibrary, colorHex: number): THREE.Group {
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(0.42, 14, 12),
+    mats.candy(colorHex, colorHex, 0.85)
+  );
+  core.position.y = 0.0;
+  g.add(core);
+
+  const jar = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.62, 0.62, 1.35, 18),
+    new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.12,
+      transmission: 0.72,
+      transparent: true,
+      opacity: 0.45,
+      clearcoat: 1.0,
+      depthWrite: false,
+    })
+  );
+  g.add(jar);
+
+  const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.42, 0.26, 14), mats.woodPainted(0xb98252));
+  cork.position.y = 0.78;
+  g.add(cork);
+
+  const glow = createGlowSprite(mats, colorHex, 2.8, 0.55);
+  g.add(glow);
+  return g;
+}
+
+/**
+ * V1.2: Centered Q-version Miniature Figurine on Cream Pedestal for 360° Interactive UI Showcase
+ */
+export function createFigurinePreviewModel(figId: FigurineId, mats: MaterialLibrary): THREE.Group {
+  const root = new THREE.Group();
+
+  // Collectible cream & gold display base
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.28, 0.26, 28), mats.clay(0xfff6e8, 0.76));
+  base.position.y = 0.13;
+  root.add(base);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.16, 0.055, 10, 28), mats.gold());
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 0.26;
+  root.add(rim);
+
+  let subject: THREE.Group;
+  if (figId === 'fig_bobo') {
+    subject = createNpcModel('bobo', mats);
+    subject.position.y = 0.26;
+    subject.scale.setScalar(0.95);
+  } else if (figId === 'fig_tuantuan') {
+    subject = createNpcModel('tuantuan', mats);
+    subject.position.y = 0.26;
+    subject.scale.setScalar(1.0);
+  } else if (figId === 'fig_slime') {
+    subject = createEnemyModel('slime', mats);
+    subject.position.y = 0.26;
+    subject.scale.setScalar(1.35);
+  } else if (figId === 'fig_bear') {
+    subject = createEnemyModel('boss_bear', mats);
+    subject.position.y = 0.26;
+    subject.scale.setScalar(0.52);
+  } else if (figId === 'fig_whale') {
+    subject = createEnemyModel('boss_whale', mats);
+    subject.position.y = -0.22;
+    subject.scale.setScalar(0.4);
+  } else {
+    subject = createMusicBoxModel(mats).root;
+    subject.position.y = 0.26;
+    subject.scale.setScalar(0.4);
+  }
+
+  root.add(subject);
+  return root;
 }

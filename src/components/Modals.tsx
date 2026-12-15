@@ -1,13 +1,17 @@
-import { Check, Hammer, Lock, Sparkles, X } from 'lucide-react';
+import { Check, Flame, Gift, Hammer, Home, Lock, Shield, Sparkles, Wrench, X } from 'lucide-react';
 import React, { useState } from 'react';
-import { BESTIARY, HATS, WEAPONS } from '../game/storyData';
-import { HatId, HudSnapshot, WeaponId } from '../game/types';
+import { BADGES, BESTIARY, HATS, TRAILS, WEAPON_SKINS, WEAPONS } from '../game/storyData';
+import { BadgeId, HatId, HudSnapshot, TrailId, WeaponId, WeaponSkinId } from '../game/types';
 
 interface WardrobeModalProps {
   hud: HudSnapshot;
-  initialTab?: 'wardrobe' | 'bestiary';
+  initialTab?: 'wardrobe' | 'badges' | 'bestiary';
   onEquipWeapon: (id: WeaponId) => void;
+  onEquipWeaponSkin: (id: WeaponSkinId) => void;
   onEquipHat: (id: HatId) => void;
+  onEquipTrail: (id: TrailId) => void;
+  onToggleBadge: (id: BadgeId) => void;
+  onOpenShowcase: () => void;
   onClose: () => void;
 }
 
@@ -15,22 +19,29 @@ export const WardrobeBestiaryModal: React.FC<WardrobeModalProps> = ({
   hud,
   initialTab = 'wardrobe',
   onEquipWeapon,
+  onEquipWeaponSkin,
   onEquipHat,
+  onEquipTrail,
+  onToggleBadge,
+  onOpenShowcase,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'wardrobe' | 'bestiary'>(initialTab);
+  const [tab, setTab] = useState<'wardrobe' | 'badges' | 'bestiary'>(initialTab);
   const weaponList: WeaponId[] = ['spoon', 'lollipop', 'starwand'];
-  const hatList: HatId[] = ['none', 'leaf', 'catears', 'crown'];
+  const hatList: HatId[] = ['none', 'leaf', 'catears', 'bow', 'starclip', 'crown', 'goldcrown'];
+  const skinList: WeaponSkinId[] = ['default', 'sakura', 'mint_crystal', 'aurora_gold'];
+  const trailList: TrailId[] = ['none', 'gold_stardust', 'sakura_petals', 'aurora_bubbles'];
+  const badgeList: BadgeId[] = ['glutton', 'glass_cannon', 'lazy'];
 
   return (
     <div className="fixed inset-0 z-30 bg-[#4f3626]/40 flex items-center justify-center p-4">
-      <div className="clay-surface rounded-[28px] w-full max-w-2xl max-h-[86vh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#f2d6ce]">
-          <div className="flex items-center gap-2 bg-[#f7ece0] p-1 rounded-xl">
+      <div className="clay-surface rounded-[28px] w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between px-5 py-3.5 border-b border-[#f2d6ce] gap-2">
+          <div className="flex items-center gap-1 bg-[#f7ece0] p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setTab('wardrobe')}
-              className={`px-4 py-1.5 rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
                 tab === 'wardrobe' ? 'bg-white text-[#d15c7c] shadow-sm' : 'text-[#7c5c4a]'
               }`}
             >
@@ -38,16 +49,28 @@ export const WardrobeBestiaryModal: React.FC<WardrobeModalProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setTab('badges')}
+              className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                tab === 'badges' ? 'bg-white text-[#d15c7c] shadow-sm' : 'text-[#7c5c4a]'
+              }`}
+            >
+              梦境徽章 ({hud.equippedBadges.length}/3)
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('bestiary')}
-              className={`px-4 py-1.5 rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
                 tab === 'bestiary' ? 'bg-white text-[#d15c7c] shadow-sm' : 'text-[#7c5c4a]'
               }`}
             >
-              梦境图鉴 ({hud.discoveredEnemies.length}/{BESTIARY.length})
+              图鉴 ({hud.discoveredEnemies.length}/{BESTIARY.length})
             </button>
           </div>
-          <div className="flex items-center gap-4">
-            <span className="font-mono-num text-sm font-bold text-[#b87b22]">星糖 {hud.starSugar}</span>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 font-mono-num text-xs sm:text-sm font-bold">
+              <span className="text-[#b87b22]">糖 {hud.starSugar}</span>
+              <span className="text-[#5696c4]">结晶 {hud.stardustCrystals}</span>
+            </div>
             <button
               type="button"
               onClick={onClose}
@@ -59,9 +82,22 @@ export const WardrobeBestiaryModal: React.FC<WardrobeModalProps> = ({
           </div>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-6">
-          {tab === 'wardrobe' ? (
+        <div className="p-5 sm:p-6 overflow-y-auto space-y-6">
+          {tab === 'wardrobe' && (
             <>
+              <div className="flex items-center justify-between gap-2 bg-[#fff6eb] rounded-2xl px-4 py-3 border border-[#f2dfd0]">
+                <div className="text-xs text-[#6e4f3e]">
+                  已收集 Q 版手办 <span className="font-mono-num font-black text-[#d15c7c]">{hud.gachaFigurines.length}/6</span> · 支持 360° 拖拽旋转欣赏
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenShowcase}
+                  className="clay-btn-primary text-white text-xs font-bold px-3.5 py-1.5 rounded-xl flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Gift className="w-3.5 h-3.5" /> 手办展示柜
+                </button>
+              </div>
+
               <div>
                 <h3 className="text-sm font-bold text-[#5c3d2e] mb-3">头饰外观（实时替换 3D 角色模型）</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -73,7 +109,7 @@ export const WardrobeBestiaryModal: React.FC<WardrobeModalProps> = ({
                     return (
                       <div
                         key={id}
-                        className={`rounded-2xl p-4 border-2 transition-colors flex flex-col justify-between ${
+                        className={`rounded-2xl p-3.5 border-2 transition-colors flex flex-col justify-between ${
                           equipped ? 'bg-[#fff2f5] border-[#f2a8bc]' : 'bg-[#fffdf9] border-[#f2e2d5]'
                         }`}
                       >
@@ -108,9 +144,13 @@ export const WardrobeBestiaryModal: React.FC<WardrobeModalProps> = ({
                             ? '已穿戴'
                             : owned
                               ? '穿戴'
-                              : def.cost === 0
-                                ? '完成主线解锁'
-                                : `兑换 (${def.cost} 星糖)`}
+                              : def.gachaOnly
+                                ? '广场扭蛋机获取'
+                                : def.specialOnly
+                                  ? '通关星糖工坊解锁'
+                                  : def.cost === 0
+                                    ? '完成主线解锁'
+                                    : `兑换 (${def.cost} 星糖)`}
                         </button>
                       </div>
                     );
@@ -119,25 +159,30 @@ export const WardrobeBestiaryModal: React.FC<WardrobeModalProps> = ({
               </div>
 
               <div>
-                <h3 className="text-sm font-bold text-[#5c3d2e] mb-3">武器外观与强化</h3>
+                <h3 className="text-sm font-bold text-[#5c3d2e] mb-3">武器与涂装皮肤</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {weaponList.map((id) => {
                     const def = WEAPONS[id];
                     const owned = hud.unlockedWeapons.includes(id);
+                    const awakened = hud.awakenedWeapons.includes(id);
                     const equipped = hud.equippedWeapon === id;
                     const canBuy = !owned && def.cost > 0 && hud.starSugar >= def.cost;
                     return (
                       <div
                         key={id}
-                        className={`rounded-2xl p-4 border-2 flex flex-col justify-between ${
+                        className={`rounded-2xl p-3.5 border-2 flex flex-col justify-between ${
                           equipped ? 'bg-[#fff7e2] border-[#ebc06a]' : 'bg-[#fffdf9] border-[#f2e2d5]'
                         }`}
                       >
                         <div>
-                          <div className="font-bold text-sm text-[#4f3426]">{def.name}</div>
-                          <p className="text-xs text-[#84624f] mt-1">{def.subtitle}</p>
+                          <div className="font-bold text-sm text-[#4f3426]">
+                            {awakened && def.awakenedName ? `${def.awakenedName} ★` : def.name}
+                          </div>
+                          <p className="text-xs text-[#84624f] mt-1">
+                            {awakened && def.awakenedDesc ? def.awakenedDesc : def.subtitle}
+                          </p>
                           <div className="mt-2 text-[11px] font-mono-num text-[#6e4f3e]">
-                            攻击 +{def.atkBonus}
+                            攻击 +{def.atkBonus + (awakened ? def.awakenAtkBonus ?? 0 : 0)}
                           </div>
                         </div>
                         <button
@@ -166,9 +211,123 @@ export const WardrobeBestiaryModal: React.FC<WardrobeModalProps> = ({
                     );
                   })}
                 </div>
+
+                <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {skinList.map((sid) => {
+                    const sdef = WEAPON_SKINS[sid];
+                    const owned = hud.unlockedWeaponSkins.includes(sid);
+                    const active = hud.equippedWeaponSkin === sid;
+                    return (
+                      <button
+                        key={sid}
+                        type="button"
+                        onClick={() => owned && onEquipWeaponSkin(sid)}
+                        disabled={!owned}
+                        className={`p-2.5 rounded-xl border text-left text-xs font-bold cursor-pointer ${
+                          active
+                            ? 'bg-[#fff2f6] border-[#ec9bb5] text-[#c75272]'
+                            : owned
+                              ? 'bg-[#fffdf9] border-[#f2e2d5] text-[#5c3d2e]'
+                              : 'bg-[#f4ece4] border-[#eae0d7] text-[#ab9282] cursor-not-allowed'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: sdef.accentColor }} />
+                          <span className="truncate">{sdef.name}</span>
+                        </div>
+                        <div className="text-[10px] font-normal mt-1 opacity-80">
+                          {active ? '涂装生效中' : owned ? '点击切换' : '扭蛋机解锁'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <h3 className="text-sm font-bold text-[#5c3d2e] mb-2.5">移动星尘拖尾特效</h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {trailList.map((tid) => {
+                    const tdef = TRAILS[tid];
+                    const owned = hud.unlockedTrails.includes(tid);
+                    const active = hud.equippedTrail === tid;
+                    return (
+                      <button
+                        key={tid}
+                        type="button"
+                        onClick={() => owned && onEquipTrail(tid)}
+                        disabled={!owned}
+                        className={`p-2.5 rounded-xl border text-left text-xs font-bold cursor-pointer ${
+                          active
+                            ? 'bg-[#eef8ff] border-[#8cc8f2] text-[#3a7cb0]'
+                            : owned
+                              ? 'bg-[#fffdf9] border-[#f2e2d5] text-[#5c3d2e]'
+                              : 'bg-[#f4ece4] border-[#eae0d7] text-[#ab9282] cursor-not-allowed'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: tdef.accentColor }} />
+                          <span className="truncate">{tdef.name}</span>
+                        </div>
+                        <div className="text-[10px] font-normal mt-1 opacity-80">
+                          {active ? '已启用' : owned ? '点击切换' : '扭蛋机解锁'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </>
-          ) : (
+          )}
+
+          {tab === 'badges' && (
+            <div className="space-y-3">
+              <div className="rounded-2xl bg-[#faf1e6] px-4 py-3 text-xs text-[#6e4f3e] border border-[#f2dfd0] flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[#d15c7c] shrink-0" />
+                最多同时装备 3 枚【梦境徽章】，效果在主线、无尽梦境塔与星糖工坊全程生效！
+              </div>
+              {badgeList.map((bid) => {
+                const b = BADGES[bid];
+                const unlocked = hud.unlockedBadges.includes(bid);
+                const equipped = hud.equippedBadges.includes(bid);
+                const canBuy = !unlocked && hud.starSugar >= b.cost;
+                return (
+                  <div
+                    key={bid}
+                    className={`rounded-2xl p-4 border-2 flex items-center justify-between gap-4 ${
+                      equipped ? 'bg-[#fff2f6] border-[#ec9bb5]' : 'bg-[#fffdf9] border-[#f2e2d5]'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-3 h-3 rounded-full" style={{ backgroundColor: b.accentColor }} />
+                        <span className="font-bold text-sm text-[#4f3426]">{b.name}</span>
+                      </div>
+                      <p className="text-xs text-[#7c5c4a] mt-1">{b.desc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onToggleBadge(bid)}
+                      disabled={!unlocked && !canBuy}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                        equipped
+                          ? 'bg-[#fde1e8] text-[#c75272]'
+                          : unlocked
+                            ? 'bg-[#f6ece2] text-[#5c3d2e] hover:bg-[#eedfd0]'
+                            : canBuy
+                              ? 'clay-btn-primary text-white'
+                              : 'bg-[#f4ece4] text-[#ab9282] cursor-not-allowed'
+                      }`}
+                    >
+                      {equipped ? '已佩戴（卸下）' : unlocked ? '佩戴徽章' : `解锁 · ${b.cost}星糖`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {tab === 'bestiary' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {BESTIARY.map((entry) => {
                 const seen = hud.discoveredEnemies.includes(entry.type);
@@ -214,11 +373,20 @@ export const WardrobeBestiaryModal: React.FC<WardrobeModalProps> = ({
 interface ForgeModalProps {
   hud: HudSnapshot;
   onForgeWeapon: (id: WeaponId) => void;
+  onAwakenWeapon: (id: WeaponId) => void;
   onClose: () => void;
 }
 
-export const BlacksmithForgeModal: React.FC<ForgeModalProps> = ({ hud, onForgeWeapon, onClose }) => {
+export const BlacksmithForgeModal: React.FC<ForgeModalProps> = ({
+  hud,
+  onForgeWeapon,
+  onAwakenWeapon,
+  onClose,
+}) => {
+  const [tab, setTab] = useState<'forge' | 'awaken'>('forge');
   const list: WeaponId[] = ['spoon', 'lollipop', 'starwand'];
+  const awakenList: WeaponId[] = ['spoon', 'lollipop'];
+
   return (
     <div className="fixed inset-0 z-30 bg-[#4f3626]/40 flex items-center justify-center p-4">
       <div className="clay-surface rounded-[28px] w-full max-w-lg p-6">
@@ -236,56 +404,127 @@ export const BlacksmithForgeModal: React.FC<ForgeModalProps> = ({ hud, onForgeWe
             <X className="w-4 h-4" />
           </button>
         </div>
-        <p className="text-xs text-[#84624f] mt-1">
-          当前星糖：<span className="font-mono-num font-bold text-[#b87b22]">{hud.starSugar}</span> · 锻造后实时替换 3D 武器模型
-        </p>
 
-        <div className="mt-4 space-y-3">
-          {list.map((id) => {
-            const def = WEAPONS[id];
-            const owned = hud.unlockedWeapons.includes(id);
-            const equipped = hud.equippedWeapon === id;
-            const canBuy = !owned && hud.starSugar >= def.cost;
-            return (
-              <div
-                key={id}
-                className="rounded-2xl p-4 bg-[#fffdf9] border-2 border-[#f2e2d5] flex items-center justify-between gap-4"
-              >
-                <div>
-                  <div className="font-bold text-sm text-[#4f3426]">{def.name}</div>
-                  <div className="text-xs text-[#84624f] mt-0.5">{def.subtitle}</div>
-                  <div className="text-[11px] font-mono-num text-[#6e4f3e] mt-1">
-                    攻击力 +{def.atkBonus} · 挥击范围 +{def.rangeBonus.toFixed(1)}m
+        <div className="mt-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 bg-[#f7ece0] p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setTab('forge')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                tab === 'forge' ? 'bg-white text-[#c77d32] shadow-sm' : 'text-[#7c5c4a]'
+              }`}
+            >
+              武器锻造
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('awaken')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer ${
+                tab === 'awaken' ? 'bg-white text-[#d15c7c] shadow-sm' : 'text-[#7c5c4a]'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" /> 武器觉醒
+            </button>
+          </div>
+          <div className="text-xs font-mono-num font-bold flex items-center gap-2">
+            <span className="text-[#b87b22]">糖 {hud.starSugar}</span>
+            <span className="text-[#5696c4]">结晶 {hud.stardustCrystals}</span>
+          </div>
+        </div>
+
+        {tab === 'forge' ? (
+          <div className="mt-4 space-y-3">
+            {list.map((id) => {
+              const def = WEAPONS[id];
+              const owned = hud.unlockedWeapons.includes(id);
+              const awakened = hud.awakenedWeapons.includes(id);
+              const equipped = hud.equippedWeapon === id;
+              const canBuy = !owned && hud.starSugar >= def.cost;
+              return (
+                <div
+                  key={id}
+                  className="rounded-2xl p-4 bg-[#fffdf9] border-2 border-[#f2e2d5] flex items-center justify-between gap-4"
+                >
+                  <div>
+                    <div className="font-bold text-sm text-[#4f3426]">
+                      {awakened && def.awakenedName ? `${def.awakenedName} ★` : def.name}
+                    </div>
+                    <div className="text-xs text-[#84624f] mt-0.5">{def.subtitle}</div>
+                    <div className="text-[11px] font-mono-num text-[#6e4f3e] mt-1">
+                      攻击力 +{def.atkBonus + (awakened ? def.awakenAtkBonus ?? 0 : 0)} · 挥击范围 +{def.rangeBonus.toFixed(1)}m
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => onForgeWeapon(id)}
+                    disabled={!owned && !canBuy}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                      equipped
+                        ? 'bg-[#fce6a8] text-[#7c5210]'
+                        : owned
+                          ? 'bg-[#f6ece2] text-[#5c3d2e] hover:bg-[#eedfd0]'
+                          : canBuy
+                            ? 'clay-btn-primary text-white'
+                            : 'bg-[#f4ece4] text-[#ab9282] cursor-not-allowed'
+                    }`}
+                  >
+                    {equipped ? (
+                      <span className="flex items-center gap-1">
+                        <Check className="w-3.5 h-3.5" /> 已装备
+                      </span>
+                    ) : owned ? (
+                      '切换装备'
+                    ) : (
+                      `锻造 · ${def.cost}星糖`
+                    )}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onForgeWeapon(id)}
-                  disabled={!owned && !canBuy}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
-                    equipped
-                      ? 'bg-[#fce6a8] text-[#7c5210]'
-                      : owned
-                        ? 'bg-[#f6ece2] text-[#5c3d2e] hover:bg-[#eedfd0]'
-                        : canBuy
-                          ? 'clay-btn-primary text-white'
-                          : 'bg-[#f4ece4] text-[#ab9282] cursor-not-allowed'
+              );
+            })}
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <p className="text-xs text-[#84624f]">
+              消耗无尽梦境塔首领掉落的「星尘结晶」觉醒武器，大幅强化攻击力并赋予全新三段重击特效！
+            </p>
+            {awakenList.map((id) => {
+              const def = WEAPONS[id];
+              const owned = hud.unlockedWeapons.includes(id);
+              const awakened = hud.awakenedWeapons.includes(id);
+              const cost = def.awakenCostCrystals ?? 5;
+              const canAwaken = owned && !awakened && hud.stardustCrystals >= cost;
+              return (
+                <div
+                  key={id}
+                  className={`rounded-2xl p-4 border-2 flex items-center justify-between gap-4 ${
+                    awakened ? 'bg-[#fff7e2] border-[#ebc06a]' : 'bg-[#fffdf9] border-[#f2e2d5]'
                   }`}
                 >
-                  {equipped ? (
-                    <span className="flex items-center gap-1">
-                      <Check className="w-3.5 h-3.5" /> 已装备
-                    </span>
-                  ) : owned ? (
-                    '切换装备'
-                  ) : (
-                    `锻造 · ${def.cost}星糖`
-                  )}
-                </button>
-              </div>
-            );
-          })}
-        </div>
+                  <div>
+                    <div className="font-bold text-sm text-[#4f3426]">
+                      {def.name} → <span className="text-[#c9761c]">{def.awakenedName}</span>
+                    </div>
+                    <div className="text-xs text-[#7c5c4a] mt-1">{def.awakenedDesc}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onAwakenWeapon(id)}
+                    disabled={!canAwaken}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                      awakened
+                        ? 'bg-[#fce6a8] text-[#7c5210]'
+                        : canAwaken
+                          ? 'clay-btn-primary text-white'
+                          : 'bg-[#f4ece4] text-[#ab9282] cursor-not-allowed'
+                    }`}
+                  >
+                    {awakened ? '已觉醒 ★' : !owned ? '需先拥有原武器' : `觉醒 · ${cost}结晶`}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -296,30 +535,62 @@ interface PauseModalProps {
   onResume: () => void;
   onReturnTitle: () => void;
   onToggleMute: () => void;
+  onOpenDecor: () => void;
+  onExitTower: () => void;
+  onDevUnlock: () => void;
 }
 
-export const PauseModal: React.FC<PauseModalProps> = ({ hud, onResume, onReturnTitle, onToggleMute }) => (
+export const PauseModal: React.FC<PauseModalProps> = ({
+  hud,
+  onResume,
+  onReturnTitle,
+  onToggleMute,
+  onOpenDecor,
+  onExitTower,
+  onDevUnlock,
+}) => (
   <div className="fixed inset-0 z-30 bg-[#4f3626]/40 flex items-center justify-center p-4">
-    <div className="clay-surface rounded-[28px] w-full max-w-sm p-6 text-center">
+    <div className="clay-surface rounded-[28px] w-full max-w-sm p-6 text-center max-h-[90vh] overflow-y-auto">
       <h2 className="text-xl font-black text-[#4f3426]">游戏已暂停</h2>
       <p className="text-xs text-[#84624f] mt-1">进度已自动保存至本地浏览器，随时可继续冒险</p>
 
-      <div className="mt-5 bg-[#faf1e6] rounded-2xl p-3.5 text-left text-xs text-[#694a39] space-y-1.5 border border-[#f2dfd0]">
-        <div>WASD / 方向键：斜45°自由移动</div>
+      <div className="mt-4 bg-[#faf1e6] rounded-2xl p-3 text-left text-xs text-[#694a39] space-y-1 border border-[#f2dfd0]">
+        <div>WASD / 摇杆：斜45°自由移动</div>
         <div>J：三段轻重连击（内置自动软锁敌）</div>
         <div>K：无敌帧冲刺闪避</div>
         <div>L / U：星糖旋风斩 / 星光召唤</div>
-        <div>E：与村长、铁匠、裁缝及传送门交互</div>
+        <div>E：与 NPC、扭蛋机、八音盒点歌台及传送门交互</div>
       </div>
 
-      <div className="mt-6 flex flex-col gap-2.5">
+      <div className="mt-5 flex flex-col gap-2">
         <button
           type="button"
           onClick={onResume}
-          className="clay-btn-primary text-white font-bold py-3 rounded-2xl cursor-pointer"
+          className="clay-btn-primary text-white font-bold py-2.5 rounded-2xl cursor-pointer"
         >
           继续冒险
         </button>
+
+        {hud.chapter === 'meadow' && !hud.tower.active && (
+          <button
+            type="button"
+            onClick={onOpenDecor}
+            className="clay-surface text-[#5c3d2e] font-bold py-2.5 rounded-2xl hover:bg-white flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Home className="w-4 h-4 text-[#d15c7c]" /> 小镇装扮 DIY
+          </button>
+        )}
+
+        {hud.tower.active && (
+          <button
+            type="button"
+            onClick={onExitTower}
+            className="clay-surface text-[#c75272] font-bold py-2.5 rounded-2xl hover:bg-white cursor-pointer"
+          >
+            结算并退出无尽梦境塔
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onToggleMute}
@@ -327,10 +598,20 @@ export const PauseModal: React.FC<PauseModalProps> = ({ hud, onResume, onReturnT
         >
           音效与音乐：{hud.muted ? '已静音' : '开启中'}
         </button>
+
+        <button
+          type="button"
+          onClick={onDevUnlock}
+          className="bg-[#fff3d6] border border-[#ebd08c] text-[#855814] font-bold text-xs py-2.5 px-3 rounded-2xl hover:bg-[#fceac0] flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <Wrench className="w-3.5 h-3.5" />
+          {hud.devUnlockAll ? '开发者测试模式已开启（再补给资源）' : '开发者测试解锁（梦境塔/星糖工坊+补给）'}
+        </button>
+
         <button
           type="button"
           onClick={onReturnTitle}
-          className="text-sm font-semibold text-[#8a6856] hover:text-[#4f3426] py-2 cursor-pointer"
+          className="text-sm font-semibold text-[#8a6856] hover:text-[#4f3426] py-1.5 cursor-pointer"
         >
           返回主界面
         </button>
@@ -353,7 +634,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({ hud, onStartEndless,
       </div>
       <h2 className="mt-4 text-2xl font-black text-[#4f3426]">许愿八音盒重启啦！</h2>
       <p className="mt-2 text-sm text-[#70503e] leading-relaxed">
-        温柔的摇篮曲再次飘荡在星糖小镇上空。云朵鲸、松果熊和所有梦境小怪都安心地进入了甜美梦乡。
+        温柔的摇篮曲再次飘荡在星糖小镇上空。广场底座已开启发光的「梦境回廊」，等你挑战无尽梦境塔！
       </p>
 
       <div className="mt-5 grid grid-cols-3 gap-2 bg-[#faf1e6] rounded-2xl p-3 text-center border border-[#f2dfd0]">
@@ -373,7 +654,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({ hud, onStartEndless,
         </div>
       </div>
 
-      <p className="mt-4 text-xs font-bold text-[#b87b22]">已解锁奖励外观【星糖小皇冠】与【无尽梦境模式】！</p>
+      <p className="mt-4 text-xs font-bold text-[#b87b22]">已解锁【星糖小皇冠】与【无尽梦境塔】传送门！</p>
 
       <div className="mt-6 flex flex-col gap-2.5">
         <button
@@ -381,16 +662,17 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({ hud, onStartEndless,
           onClick={onStartEndless}
           className="clay-btn-primary text-white font-bold py-3 rounded-2xl cursor-pointer"
         >
-          开启无尽梦境派对
+          立刻进入无尽梦境塔
         </button>
         <button
           type="button"
           onClick={onContinueExplore}
           className="clay-surface text-[#5c3d2e] font-bold py-2.5 rounded-2xl hover:bg-white cursor-pointer"
         >
-          留在小镇自由探索与换装
+          留在广场扭蛋、装扮与点歌
         </button>
       </div>
     </div>
   </div>
 );
+

@@ -1,10 +1,48 @@
-export type ChapterId = 'meadow' | 'forest' | 'clocktower';
+export type ChapterId = 'meadow' | 'forest' | 'clocktower' | 'workshop';
 
 export type GameScreen = 'title' | 'playing' | 'paused' | 'victory';
 
 export type WeaponId = 'none' | 'spoon' | 'lollipop' | 'starwand';
 
-export type HatId = 'none' | 'leaf' | 'catears' | 'crown';
+export type WeaponSkinId = 'default' | 'sakura' | 'mint_crystal' | 'aurora_gold';
+
+export type HatId = 'none' | 'leaf' | 'catears' | 'crown' | 'bow' | 'starclip' | 'goldcrown';
+
+export type TrailId = 'none' | 'gold_stardust' | 'sakura_petals' | 'aurora_bubbles';
+
+export type FigurineId =
+  | 'fig_bobo'
+  | 'fig_tuantuan'
+  | 'fig_slime'
+  | 'fig_bear'
+  | 'fig_whale'
+  | 'fig_musicbox';
+
+export type BadgeId = 'glutton' | 'glass_cannon' | 'lazy';
+
+export type PlazaSlotId = 'lamp' | 'flowerbed' | 'bench' | 'balloons' | 'stall' | 'fountain';
+
+export type PlazaDecorStyle = 'none' | 'classic' | 'pastel' | 'starlight';
+
+export type JukeboxTrackId = 'sunny' | 'rainy' | 'aurora';
+
+export type BlessingCategory = 'whirlwind' | 'summon' | 'dodge';
+
+export type BlessingId =
+  | 'ww_range'
+  | 'ww_vortex'
+  | 'ww_blast'
+  | 'ww_cdr'
+  | 'sm_count'
+  | 'sm_homing'
+  | 'sm_mine'
+  | 'sm_dmg'
+  | 'dg_bullet_time'
+  | 'dg_crit'
+  | 'dg_heal'
+  | 'dg_haste';
+
+export type ChromaticBossVariant = 'caramel_jelly' | 'midnight_bear' | 'aurora_whale';
 
 export type EmoteType = '?' | '!' | 'sweat' | 'happy' | 'zzz' | null;
 
@@ -17,28 +55,24 @@ export type EnemyType =
   | 'boss_bear'
   | 'boss_whale';
 
-export type NpcId = 'bobo' | 'tuantuan' | 'blacksmith' | 'tailor';
+export type NpcId = 'bobo' | 'tuantuan' | 'blacksmith' | 'tailor' | 'clockwork_sprite';
 
-/**
- * Chapter 1 follows Q1_01 -> Q1_07 explicitly from the design spec,
- * then flows seamlessly into Chapter 2 (Q2_*) and Chapter 3 (Q3_* / EPILOGUE).
- */
 export type QuestNodeId =
-  | 'Q1_01' // Wake up in plaza, WASD hint, talk to Mayor Bobo
-  | 'Q1_02' // Got Wooden Spoon, break 3 Dream Bubble barriers on Frosting Bridge
-  | 'Q1_03' // Enter Trigger_Meadow_01, defeat 3 Sleepy Slimes with 3-hit combo
-  | 'Q1_04' // Enter Trigger_Slope_02, dodge Puff Mushroom bubbles with K dash (0.4x slow-mo)
-  | 'Q1_05' // Reach Lv.2 (100 EXP), try [L] Whirlwind Slash
-  | 'Q1_06' // Enter Trigger_Clearing_03, defeat Giant Hiccuping Jelly & get Gear Shard 1
-  | 'Q1_07' // Return via bounce mushroom & deliver Shard 1 to Bobo, unlock Leaf Clip + Ch2
-  | 'Q2_01' // Enter Mint Mist Forest, rescue Blacksmith Bear from Shell Bugs & Bats
-  | 'Q2_02' // Blacksmith unlocked (forging + enhanced dash); head to Tree Hollow Arena
-  | 'Q2_03' // Defeat Giant Snoring Pinecone Bear & collect Gear Shard 2
-  | 'Q2_04' // Deliver Shard 2 to Bobo & unlock Frosting Clocktower
-  | 'Q3_01' // Enter Frosting Clocktower, talk to Tailor Rabbit / approach Cloud Whale
-  | 'Q3_02' // Soothe Insomniac Cloud Whale (3 phases, Resonance Crystals) & get Gear Shard 3
-  | 'Q3_03' // Deliver Shard 3 to Bobo, restart Wishing Music Box!
-  | 'ENDLESS'; // Story complete; Endless Dream Wave Mode & full collection unlocked
+  | 'Q1_01'
+  | 'Q1_02'
+  | 'Q1_03'
+  | 'Q1_04'
+  | 'Q1_05'
+  | 'Q1_06'
+  | 'Q1_07'
+  | 'Q2_01'
+  | 'Q2_02'
+  | 'Q2_03'
+  | 'Q2_04'
+  | 'Q3_01'
+  | 'Q3_02'
+  | 'Q3_03'
+  | 'ENDLESS';
 
 export interface DialogueLine {
   speaker: string;
@@ -56,6 +90,10 @@ export interface WeaponDef {
   rangeBonus: number;
   cost: number;
   accentColor: string;
+  awakenedName?: string;
+  awakenedDesc?: string;
+  awakenCostCrystals?: number;
+  awakenAtkBonus?: number;
 }
 
 export interface HatDef {
@@ -65,6 +103,32 @@ export interface HatDef {
   hpBonus: number;
   speedBonus: number;
   cost: number;
+  accentColor: string;
+  gachaOnly?: boolean;
+  specialOnly?: boolean;
+}
+
+export interface BlessingDef {
+  id: BlessingId;
+  name: string;
+  category: BlessingCategory;
+  categoryLabel: string;
+  desc: string;
+  accentColor: string;
+}
+
+export interface BadgeDef {
+  id: BadgeId;
+  name: string;
+  desc: string;
+  cost: number;
+  accentColor: string;
+}
+
+export interface FigurineDef {
+  id: FigurineId;
+  name: string;
+  subtitle: string;
   accentColor: string;
 }
 
@@ -77,6 +141,17 @@ export interface BestiaryEntry {
   color: string;
 }
 
+export interface GachaResult {
+  kind: 'hat' | 'skin' | 'trail' | 'figurine' | 'duplicate';
+  id: string;
+  name: string;
+  subtitle: string;
+  accentColor: string;
+  isNew: boolean;
+  refundSugar?: number;
+  refundCrystals?: number;
+}
+
 export interface SaveData {
   version: number;
   chapter: ChapterId;
@@ -85,16 +160,33 @@ export interface SaveData {
   exp: number;
   hp: number;
   starSugar: number;
-  gearShardsHeld: number[]; // shards picked up but not yet delivered (1, 2, 3)
-  gearShardsInstalled: number; // 0..3 inserted into Music Box
+  stardustCrystals: number;
+  gearShardsHeld: number[];
+  gearShardsInstalled: number;
   equippedWeapon: WeaponId;
   unlockedWeapons: WeaponId[];
+  awakenedWeapons: WeaponId[];
+  equippedWeaponSkin: WeaponSkinId;
+  unlockedWeaponSkins: WeaponSkinId[];
   equippedHat: HatId;
   unlockedHats: HatId[];
+  equippedTrail: TrailId;
+  unlockedTrails: TrailId[];
+  gachaFigurines: FigurineId[];
+  unlockedBadges: BadgeId[];
+  equippedBadges: BadgeId[];
+  plazaDecor: Record<PlazaSlotId, PlazaDecorStyle>;
+  unlockedDecorKeys: string[];
+  jukeboxTrack: JukeboxTrackId;
   dashUpgraded: boolean;
   discoveredEnemies: EnemyType[];
   defeatedCounts: Partial<Record<EnemyType, number>>;
   endlessBestWave: number;
+  towerBestFloor: number;
+  totalPlaySeconds: number;
+  workshopUnlocked: boolean;
+  workshopCleared: boolean;
+  devUnlockAll: boolean;
   muted: boolean;
 }
 
@@ -103,8 +195,8 @@ export interface ProjectedLabel {
   kind: 'hint' | 'damage' | 'emote' | 'pickup' | 'npc_mark';
   text: string;
   subtext?: string;
-  x: number; // viewport px
-  y: number; // viewport px
+  x: number;
+  y: number;
   opacity: number;
   scale?: number;
   color?: string;
@@ -126,6 +218,24 @@ export interface DialogueSession {
   index: number;
 }
 
+export interface TowerHudState {
+  active: boolean;
+  floor: number;
+  roomType: 'combat' | 'rest' | 'boss';
+  themeName: string;
+  blessings: Partial<Record<BlessingId, number>>;
+  pendingBlessingChoices: BlessingId[];
+  restShopOpen: boolean;
+  restHealed: boolean;
+  restBoughtBlessing: boolean;
+}
+
+export interface WorkshopHudState {
+  active: boolean;
+  bossRushStage: number; // 0 idle, 1 jelly, 2 bear, 3 whale, 4 done
+  celebrationActive: boolean;
+}
+
 export interface HudSnapshot {
   screen: GameScreen;
   chapter: ChapterId;
@@ -140,18 +250,30 @@ export interface HudSnapshot {
   maxHp: number;
   atk: number;
   starSugar: number;
+  stardustCrystals: number;
   gearShardsInstalled: number;
   gearShardsHeld: number[];
   equippedWeapon: WeaponId;
   unlockedWeapons: WeaponId[];
+  awakenedWeapons: WeaponId[];
+  equippedWeaponSkin: WeaponSkinId;
+  unlockedWeaponSkins: WeaponSkinId[];
   equippedHat: HatId;
   unlockedHats: HatId[];
+  equippedTrail: TrailId;
+  unlockedTrails: TrailId[];
+  gachaFigurines: FigurineId[];
+  unlockedBadges: BadgeId[];
+  equippedBadges: BadgeId[];
+  plazaDecor: Record<PlazaSlotId, PlazaDecorStyle>;
+  unlockedDecorKeys: string[];
+  jukeboxTrack: JukeboxTrackId;
   dashUpgraded: boolean;
-  skill1Unlocked: boolean; // Lv.2 Whirlwind Slash [L]
-  skill2Unlocked: boolean; // Lv.4 Starlight Call [U]
-  skill1Highlight: boolean; // Q1_05 highlight pulse
-  comboStep: number; // 0, 1, 2, 3
-  dashCooldownRatio: number; // 0 ready .. 1 cooling
+  skill1Unlocked: boolean;
+  skill2Unlocked: boolean;
+  skill1Highlight: boolean;
+  comboStep: number;
+  dashCooldownRatio: number;
   skill1CooldownRatio: number;
   skill2CooldownRatio: number;
   boss: BossHudInfo | null;
@@ -164,6 +286,13 @@ export interface HudSnapshot {
   endlessActive: boolean;
   endlessWave: number;
   endlessBestWave: number;
+  towerBestFloor: number;
+  totalPlaySeconds: number;
+  tower: TowerHudState;
+  workshop: WorkshopHudState;
+  workshopUnlocked: boolean;
+  workshopCleared: boolean;
+  devUnlockAll: boolean;
   muted: boolean;
   canSwitchChapters: boolean;
   unlockedChapters: ChapterId[];

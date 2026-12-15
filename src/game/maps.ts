@@ -7,13 +7,18 @@ import {
   createBuntingFence,
   createFlowerPot,
   createForestLanternPost,
+  createGachaMachineModel,
+  createGlowingCandyJar,
   createHotAirBalloon,
   createMusicBoxModel,
+  createPlazaDecorProp,
   createPortalArch,
   createTreeProp,
+  createWorkshopGearWall,
   MusicBoxRig,
 } from './models';
-import { ChapterId } from './types';
+import { PLAZA_SLOTS } from './storyData';
+import { ChapterId, PlazaDecorStyle, PlazaSlotId } from './types';
 
 export interface WalkZone {
   type: 'circle' | 'box';
@@ -49,7 +54,7 @@ export interface CloudSeaPuff {
 
 export interface AmbientParticleField {
   points: THREE.Points;
-  mode: 'spores' | 'stardust';
+  mode: 'spores' | 'stardust' | 'rain' | 'bubbles';
   basePositions: Float32Array;
   phases: Float32Array;
 }
@@ -69,6 +74,9 @@ export interface BuiltChapterMap {
   obstacles: SolidObstacle[];
   groundHeightAt: (x: number, z: number) => number;
   musicBox: MusicBoxRig | null;
+  gachaMachine: THREE.Group | null;
+  plazaDecorGroup: THREE.Group | null;
+  plazaLampLights: THREE.PointLight[];
   hotAirBalloon: THREE.Group | null;
   bridgeBalloons: THREE.Group | null;
   floatingPetals: FloatingPetal[];
@@ -77,7 +85,34 @@ export interface BuiltChapterMap {
   clouds: THREE.Group[];
   cloudSeaPuffs: CloudSeaPuff[];
   ambientParticles: AmbientParticleField | null;
+  rainParticles: AmbientParticleField | null;
+  auroraBubbles: AmbientParticleField | null;
+  workshopGears: THREE.Object3D[];
+  workshopJars: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }>;
   wasdDecal: THREE.Mesh | null;
+}
+
+export function rebuildPlazaDecorGroup(
+  group: THREE.Group,
+  decor: Record<PlazaSlotId, PlazaDecorStyle>,
+  mats: MaterialLibrary
+): THREE.PointLight[] {
+  group.clear();
+  const lights: THREE.PointLight[] = [];
+  PLAZA_SLOTS.forEach((slot) => {
+    const style = decor[slot.id] ?? 'none';
+    const prop = createPlazaDecorProp(slot.id, style, mats);
+    if (!prop) return;
+    prop.position.set(slot.x, 0.12, slot.z);
+    prop.rotation.y = slot.rotY;
+    prop.traverse((child) => {
+      if (child instanceof THREE.PointLight && child.name === 'plazaLampLight') {
+        lights.push(child);
+      }
+    });
+    group.add(prop);
+  });
+  return lights;
 }
 
 function createCloudCluster(mats: MaterialLibrary, scale = 1): THREE.Group {
@@ -612,7 +647,7 @@ function scatterForestFlora(root: THREE.Group, mats: MaterialLibrary) {
 
 function createAmbientParticles(
   mats: MaterialLibrary,
-  mode: 'spores' | 'stardust',
+  mode: 'spores' | 'stardust' | 'rain' | 'bubbles',
   count: number,
   colorHex: number,
   spreadXZ: number,
@@ -676,8 +711,15 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
   const clouds: THREE.Group[] = [];
   const cloudSeaPuffs: CloudSeaPuff[] = [];
   const floatingPetals: FloatingPetal[] = [];
+  const plazaLampLights: THREE.PointLight[] = [];
+  const workshopGears: THREE.Object3D[] = [];
+  const workshopJars: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }> = [];
   let ambientParticles: AmbientParticleField | null = null;
+  let rainParticles: AmbientParticleField | null = null;
+  let auroraBubbles: AmbientParticleField | null = null;
   let musicBox: MusicBoxRig | null = null;
+  let gachaMachine: THREE.Group | null = null;
+  let plazaDecorGroup: THREE.Group | null = null;
   let hotAirBalloon: THREE.Group | null = null;
   let bridgeBalloons: THREE.Group | null = null;
   let wasdDecal: THREE.Mesh | null = null;
@@ -773,6 +815,17 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     musicBox.root.position.set(0, 0.12, -4.2);
     root.add(musicBox.root);
     obstacles.push({ x: 0, z: -4.2, r: 3.0 });
+
+    // V1.2: Cute Macaron-Pink 3D Star-Sugar Capsule Gacha Machine on west side of plaza
+    gachaMachine = createGachaMachineModel(mats);
+    gachaMachine.position.set(-5.8, 0.12, 3.2);
+    gachaMachine.rotation.y = 0.55;
+    root.add(gachaMachine);
+    obstacles.push({ x: -5.8, z: 3.2, r: 1.05 });
+
+    // V1.2: Dynamic 6-slot DIY Plaza Decor Group (populated live by GameEngine)
+    plazaDecorGroup = new THREE.Group();
+    root.add(plazaDecorGroup);
 
     // Pastel Hot Air Balloon floating nearby northwest of the plaza!
     hotAirBalloon = createHotAirBalloon(mats);
@@ -944,12 +997,52 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       fogWall: fogWallClock,
     });
 
-    // Stylized rounded multi-layered Link's Awakening trees around perimeter
+    // V1.1: Glowing Endless Dream Tower Portal ("梦境回廊") beside the Wishing Music Box
+    const towerPortalMesh = createPortalArch(mats, 0xf59eff);
+    towerPortalMesh.position.set(4.5, 0.12, -8.2);
+    towerPortalMesh.rotation.y = -0.35;
+    towerPortalMesh.scale.setScalar(0.86);
+    root.add(towerPortalMesh);
+    const fogWallTower = new THREE.Mesh(new THREE.SphereGeometry(2.0, 14, 12), mats.bubble(0xf5b8ff, 0.65));
+    fogWallTower.position.set(4.5, 1.5, -8.2);
+    root.add(fogWallTower);
+    portals.push({
+      id: 'to_tower',
+      x: 4.5,
+      z: -8.2,
+      targetChapter: 'meadow',
+      label: '进入：无尽梦境塔',
+      color: 0xf59eff,
+      mesh: towerPortalMesh,
+      fogWall: fogWallTower,
+    });
+
+    // V1.3: Hidden Chapter 4 Star-Sugar Workshop Portal ("星糖工坊") unlocked at Tower Floor 15
+    const workshopPortalMesh = createPortalArch(mats, 0xffd266);
+    workshopPortalMesh.position.set(-4.5, 0.12, -8.2);
+    workshopPortalMesh.rotation.y = 0.35;
+    workshopPortalMesh.scale.setScalar(0.86);
+    root.add(workshopPortalMesh);
+    const fogWallWorkshop = new THREE.Mesh(new THREE.SphereGeometry(2.0, 14, 12), mats.bubble(0xffe09c, 0.65));
+    fogWallWorkshop.position.set(-4.5, 1.5, -8.2);
+    root.add(fogWallWorkshop);
+    portals.push({
+      id: 'to_workshop',
+      x: -4.5,
+      z: -8.2,
+      targetChapter: 'workshop',
+      label: '进入：隐藏章 · 星糖工坊',
+      color: 0xffd266,
+      mesh: workshopPortalMesh,
+      fogWall: fogWallWorkshop,
+    });
+
+    // Stylized rounded multi-layered Link's Awakening trees around perimeter (keeping SE camera sightlines clear!)
     const treePositions: Array<[number, number, number]> = [
       [-14.5, -9.5, 1.25], [-16.2, 0.8, 1.15], [-13.5, 11.2, 1.3], [-4.2, 15.8, 1.15],
-      [2.5, -14.8, 1.25], [13.5, -13.5, 1.12], [34, -22, 1.35], [36, -8, 1.2],
-      [36, 8, 1.25], [32, 22, 1.2], [18, 25, 1.3], [7.2, 22.5, 1.15],
-      [-21, -18, 1.48], [12, -26, 1.4], [42, -2, 1.45], [-19, 14, 1.35],
+      [2.5, -14.8, 1.25], [13.5, -13.5, 1.12], [35, -26, 1.35], [38, -21, 1.2],
+      [38, 12, 1.25], [32, 22, 1.2], [18, 25, 1.3], [7.2, 22.5, 1.15],
+      [-21, -18, 1.48], [12, -26, 1.4], [46, -12, 1.4], [-19, 14, 1.35],
     ];
     treePositions.forEach(([x, z, sc]) => {
       const t = createTreeProp(mats, 'meadow', sc);
@@ -976,9 +1069,10 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     // InstancedMesh wildflowers, clovers, stepping stones & cute mushrooms!
     scatterMeadowFlora(root, mats, groundHeightAt);
 
+    // High horizon clouds kept strictly above & behind camera sightline so they never block gameplay on portrait phones
     for (let i = 0; i < 6; i++) {
-      const cl = createCloudCluster(mats, 1.2 + (i % 3) * 0.4);
-      cl.position.set(-28 + i * 13, 15.5 + (i % 3) * 2.2, -26 + (i % 4) * 14);
+      const cl = createCloudCluster(mats, 1.3 + (i % 3) * 0.35);
+      cl.position.set(-34 + i * 15, 29.5 + (i % 3) * 2.5, -42 - (i % 2) * 8);
       root.add(cl);
       clouds.push(cl);
     }
@@ -986,6 +1080,15 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     // Warm golden afternoon stardust particles floating gently in the sunlit diorama air
     ambientParticles = createAmbientParticles(mats, 'spores', 78, 0xffe896, 36, 0.65, 5.8, 0.72);
     root.add(ambientParticles.points);
+
+    // V1.3 Jukebox Weather Particle Layers (hidden until rainy / aurora track selected)
+    rainParticles = createAmbientParticles(mats, 'rain', 150, 0xc7e6ff, 34, 0.5, 14.0, 0.52);
+    rainParticles.points.visible = false;
+    root.add(rainParticles.points);
+
+    auroraBubbles = createAmbientParticles(mats, 'bubbles', 75, 0xe8b8ff, 34, 0.5, 10.0, 1.15);
+    auroraBubbles.points.visible = false;
+    root.add(auroraBubbles.points);
 
     return {
       id: 'meadow',
@@ -995,6 +1098,9 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       obstacles,
       groundHeightAt,
       musicBox,
+      gachaMachine,
+      plazaDecorGroup,
+      plazaLampLights,
       hotAirBalloon,
       bridgeBalloons,
       floatingPetals,
@@ -1003,6 +1109,10 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       clouds,
       cloudSeaPuffs,
       ambientParticles,
+      rainParticles,
+      auroraBubbles,
+      workshopGears,
+      workshopJars,
       wasdDecal,
     };
   }
@@ -1114,8 +1224,8 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     root.add(ambientParticles.points);
 
     for (let i = 0; i < 5; i++) {
-      const cl = createCloudCluster(mats, 1.3);
-      cl.position.set(-22 + i * 13, 15 + (i % 2) * 2, -20 + (i % 3) * 14);
+      const cl = createCloudCluster(mats, 1.35);
+      cl.position.set(-26 + i * 15, 29 + (i % 2) * 2.5, -38 - (i % 2) * 8);
       root.add(cl);
       clouds.push(cl);
     }
@@ -1128,6 +1238,9 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       obstacles,
       groundHeightAt,
       musicBox: null,
+      gachaMachine: null,
+      plazaDecorGroup: null,
+      plazaLampLights,
       hotAirBalloon: null,
       bridgeBalloons: null,
       floatingPetals: [],
@@ -1136,6 +1249,131 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       clouds,
       cloudSeaPuffs,
       ambientParticles,
+      rainParticles: null,
+      auroraBubbles: null,
+      workshopGears,
+      workshopJars,
+      wasdDecal: null,
+    };
+  }
+
+  if (chapter === 'workshop') {
+    // V1.3 Hidden Chapter 4: Miniature Indoor Clockwork Star-Sugar Workshop (Boss Rush Arena)
+    const groundHeightAt = () => 0.1;
+
+    // Warm dark timber outer floor backdrop
+    const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(180, 180), mats.clay(0x3a261c, 0.94));
+    backdrop.rotation.x = -Math.PI / 2;
+    backdrop.position.y = -0.6;
+    root.add(backdrop);
+
+    // Circular warm-wood inlaid workshop arena
+    const floor = new THREE.Mesh(new THREE.CylinderGeometry(13.6, 14.0, 0.4, 48), mats.groundMats.wood);
+    floor.position.set(0, -0.1, 0);
+    floor.receiveShadow = true;
+    root.add(floor);
+    walkZones.push({ type: 'circle', x: 0, z: 0, r: 12.6 });
+
+    // Brushed brass decorative floor rim & inner clockwork ring
+    const outerRim = new THREE.Mesh(new THREE.TorusGeometry(13.6, 0.34, 14, 56), mats.gold());
+    outerRim.rotation.x = Math.PI / 2;
+    outerRim.position.y = 0.14;
+    root.add(outerRim);
+
+    const innerRing = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.14, 10, 42), mats.brassDark());
+    innerRing.rotation.x = Math.PI / 2;
+    innerRing.position.y = 0.12;
+    root.add(innerRing);
+
+    // Warm timber curved wainscoting wall backdrop along northern half
+    const backWall = new THREE.Mesh(
+      new THREE.CylinderGeometry(14.8, 14.8, 9.5, 42, 1, true, Math.PI * 0.65, Math.PI * 1.1),
+      new THREE.MeshStandardMaterial({ color: 0x5c3c2a, roughness: 0.88, side: THREE.BackSide })
+    );
+    backWall.position.y = 4.5;
+    root.add(backWall);
+
+    // 6 Giant slowly-rotating brass gear walls framing the workshop!
+    const gearSpecs: Array<[number, number, number, number, number]> = [
+      [-10.5, 4.2, -10.8, 3.6, 0.65],
+      [-3.8, 5.4, -14.2, 4.2, 0.15],
+      [3.8, 4.6, -14.0, 3.4, -0.15],
+      [10.8, 4.0, -10.2, 3.8, -0.72],
+      [-14.2, 3.8, -2.5, 3.2, 1.35],
+      [14.2, 3.8, -2.5, 3.2, -1.35],
+    ];
+    gearSpecs.forEach(([gx, gy, gz, rad, ry]) => {
+      const gWall = createWorkshopGearWall(mats, rad);
+      gWall.position.set(gx, gy, gz);
+      gWall.rotation.y = ry;
+      root.add(gWall);
+      workshopGears.push(gWall);
+    });
+
+    // 8 Floating glowing pastel star-sugar glass jars hovering around the perimeter
+    const jarColors = [0xffa6d0, 0x8ae8ff, 0xffe078, 0x9cf0c0, 0xd4a8ff, 0xffbe88, 0xff9ec4, 0x92f0ff];
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + 0.35;
+      const jar = createGlowingCandyJar(mats, jarColors[i % jarColors.length]);
+      const baseY = 3.2 + (i % 3) * 0.85;
+      jar.position.set(Math.cos(a) * 11.4, baseY, Math.sin(a) * 11.4);
+      root.add(jar);
+      workshopJars.push({ mesh: jar, baseY, phase: i * 0.9 });
+    }
+
+    // Cozy amber overhead workshop chandelier lights
+    const centerLight = new THREE.PointLight(0xffcf78, 4.0, 34, 1.3);
+    centerLight.position.set(0, 8.2, 0);
+    root.add(centerLight);
+
+    const rimPinkLight = new THREE.PointLight(0xffa8d8, 2.2, 24, 1.5);
+    rimPinkLight.position.set(-7.5, 4.5, -7.5);
+    root.add(rimPinkLight);
+
+    const rimBlueLight = new THREE.PointLight(0x88e6ff, 2.2, 24, 1.5);
+    rimBlueLight.position.set(7.5, 4.5, -7.5);
+    root.add(rimBlueLight);
+
+    // Return Portal to Meadow Plaza
+    const returnPortal = createPortalArch(mats, 0xffe082);
+    returnPortal.position.set(0, 0.1, 11.4);
+    root.add(returnPortal);
+    portals.push({
+      id: 'to_meadow',
+      x: 0,
+      z: 11.4,
+      targetChapter: 'meadow',
+      label: '返回：八音盒广场',
+      color: 0xffe082,
+      mesh: returnPortal,
+    });
+
+    ambientParticles = createAmbientParticles(mats, 'stardust', 95, 0xffe49c, 28, 0.8, 7.8, 0.82);
+    root.add(ambientParticles.points);
+
+    return {
+      id: 'workshop',
+      root,
+      spawnPos: new THREE.Vector3(0, 0.1, 8.2),
+      walkZones,
+      obstacles,
+      groundHeightAt,
+      musicBox: null,
+      gachaMachine: null,
+      plazaDecorGroup: null,
+      plazaLampLights,
+      hotAirBalloon: null,
+      bridgeBalloons: null,
+      floatingPetals: [],
+      portals,
+      plazaFlowers,
+      clouds,
+      cloudSeaPuffs,
+      ambientParticles,
+      rainParticles: null,
+      auroraBubbles: null,
+      workshopGears,
+      workshopJars,
       wasdDecal: null,
     };
   }
@@ -1244,6 +1482,9 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     obstacles,
     groundHeightAt,
     musicBox: null,
+    gachaMachine: null,
+    plazaDecorGroup: null,
+    plazaLampLights,
     hotAirBalloon: null,
     bridgeBalloons: null,
     floatingPetals: [],
@@ -1252,6 +1493,10 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     clouds,
     cloudSeaPuffs,
     ambientParticles,
+    rainParticles: null,
+    auroraBubbles: null,
+    workshopGears,
+    workshopJars,
     wasdDecal: null,
   };
 }

@@ -2,14 +2,33 @@ import { useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
 import { BlacksmithForgeModal, PauseModal, VictoryModal, WardrobeBestiaryModal } from './components/Modals';
 import { TitleOverlay } from './components/TitleOverlay';
+import {
+  BlessingChoiceModal,
+  GachaModal,
+  JukeboxModal,
+  TowerRestModal,
+  TownDecorModal,
+  TrueEndingPostcardModal,
+} from './components/V1Modals';
 import { GameEngine } from './game/GameEngine';
 import { ChapterId, HatId, HudSnapshot, WeaponId } from './game/types';
+
+type ActiveModalType =
+  | 'none'
+  | 'wardrobe'
+  | 'forge'
+  | 'victory'
+  | 'gacha'
+  | 'showcase'
+  | 'decor'
+  | 'jukebox'
+  | 'postcard';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
-  const [activeModal, setActiveModal] = useState<'none' | 'wardrobe' | 'forge' | 'victory'>('none');
+  const [activeModal, setActiveModal] = useState<ActiveModalType>('none');
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -47,7 +66,7 @@ export default function App() {
 
   const handleStartEndless = () => {
     setActiveModal('none');
-    engineRef.current?.startEndlessMode();
+    engineRef.current?.startDreamTower();
   };
 
   return (
@@ -70,6 +89,8 @@ export default function App() {
           onAction={(act) => engineRef.current?.triggerAction(act)}
           onJoystick={(x, y) => engineRef.current?.setVirtualJoystick(x, y)}
           onOpenWardrobe={() => setActiveModal('wardrobe')}
+          onOpenDecor={() => setActiveModal('decor')}
+          onOpenJukebox={() => setActiveModal('jukebox')}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onPause={() => engineRef.current?.setPaused(true)}
           onTravelChapter={handleTravel}
@@ -86,26 +107,107 @@ export default function App() {
             engineRef.current?.returnToTitle();
           }}
           onToggleMute={() => engineRef.current?.toggleMute()}
+          onOpenDecor={() => {
+            engineRef.current?.setPaused(false);
+            setActiveModal('decor');
+          }}
+          onExitTower={() => {
+            engineRef.current?.setPaused(false);
+            engineRef.current?.exitDreamTower();
+          }}
+          onDevUnlock={() => {
+            engineRef.current?.toggleDevUnlock();
+            engineRef.current?.setPaused(false);
+          }}
         />
       )}
 
+      {/* V1.1 Dream Tower Auto Modals */}
+      {hud && hud.screen === 'playing' && hud.tower.pendingBlessingChoices.length > 0 && (
+        <BlessingChoiceModal
+          hud={hud}
+          onSelect={(bid) => engineRef.current?.selectTowerBlessing(bid)}
+        />
+      )}
+
+      {hud && hud.screen === 'playing' && hud.tower.restShopOpen && (
+        <TowerRestModal
+          hud={hud}
+          onHeal={() => engineRef.current?.towerRestHeal()}
+          onBuyBlessing={() => engineRef.current?.towerRestBuyBlessing()}
+          onProceed={() => engineRef.current?.towerRestProceed()}
+          onExitTower={() => engineRef.current?.exitDreamTower()}
+        />
+      )}
+
+      {/* Wardrobe, Badges & Bestiary */}
       {hud && activeModal === 'wardrobe' && (
         <WardrobeBestiaryModal
           hud={hud}
           onEquipWeapon={handleEquipWeapon}
+          onEquipWeaponSkin={(sid) => engineRef.current?.equipWeaponSkin(sid)}
           onEquipHat={handleEquipHat}
+          onEquipTrail={(tid) => engineRef.current?.equipTrail(tid)}
+          onToggleBadge={(bid) => engineRef.current?.buyOrToggleBadge(bid)}
+          onOpenShowcase={() => setActiveModal('showcase')}
           onClose={() => setActiveModal('none')}
         />
       )}
 
+      {/* Blacksmith Forge & Weapon Awakening */}
       {hud && activeModal === 'forge' && (
         <BlacksmithForgeModal
           hud={hud}
           onForgeWeapon={handleEquipWeapon}
+          onAwakenWeapon={(wid) => engineRef.current?.awakenWeapon(wid)}
           onClose={() => setActiveModal('none')}
         />
       )}
 
+      {/* V1.2 Gacha Machine & 360° Figurine Showcase */}
+      {hud && (activeModal === 'gacha' || activeModal === 'showcase') && (
+        <GachaModal
+          hud={hud}
+          initialTab={activeModal === 'showcase' ? 'showcase' : 'machine'}
+          onRollGacha={() => engineRef.current?.rollGacha() ?? null}
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {/* V1.2 Plaza DIY Town Decor */}
+      {hud && activeModal === 'decor' && (
+        <TownDecorModal
+          hud={hud}
+          onSetDecor={(slot, style) => engineRef.current?.setPlazaDecor(slot, style)}
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {/* V1.3 Music Box Jukebox & Weather */}
+      {hud && activeModal === 'jukebox' && (
+        <JukeboxModal
+          hud={hud}
+          onSelectTrack={(track) => engineRef.current?.setJukeboxTrack(track)}
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {/* V1.3 True Ending Commemorative Postcard */}
+      {hud && activeModal === 'postcard' && (
+        <TrueEndingPostcardModal
+          hud={hud}
+          onClimbTower={() => {
+            setActiveModal('none');
+            engineRef.current?.startDreamTower();
+          }}
+          onContinue={() => {
+            setActiveModal('none');
+            engineRef.current?.closeVictoryAndContinue();
+          }}
+        />
+      )}
+
+      {/* Main Story Ch.3 Victory Modal */}
       {hud && (activeModal === 'victory' || hud.screen === 'victory') && (
         <VictoryModal
           hud={hud}
@@ -119,3 +221,4 @@ export default function App() {
     </div>
   );
 }
+
