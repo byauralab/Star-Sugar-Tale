@@ -3,22 +3,33 @@ import { MaterialLibrary } from './materials';
 import {
   addContactShadow,
   createBlacksmithCampProp,
+  createBotanicalBushProp,
   createBridgeBalloons,
   createBuntingFence,
+  createCaramelReefProp,
+  createFireBrazierProp,
+  createFlockedBushProp,
+  createFlockedFoliageGeometry,
   createFlowerPot,
   createForestLanternPost,
   createGachaMachineModel,
+  createGearGeometry,
   createGlowingCandyJar,
   createHotAirBalloon,
+  createLaserPillarProp,
   createMusicBoxModel,
+  createNoteRingProp,
   createPlazaDecorProp,
   createPortalArch,
+  createSeaShellProp,
+  createSnowCabinProp,
+  createSnowPineProp,
   createTreeProp,
   createWorkshopGearWall,
   MusicBoxRig,
 } from './models';
 import { PLAZA_SLOTS } from './storyData';
-import { ChapterId, PlazaDecorStyle, PlazaSlotId } from './types';
+import { ChapterId, PlazaDecorStyle, PlazaSlotId, StageConfig } from './types';
 
 export interface WalkZone {
   type: 'circle' | 'box';
@@ -54,7 +65,7 @@ export interface CloudSeaPuff {
 
 export interface AmbientParticleField {
   points: THREE.Points;
-  mode: 'spores' | 'stardust' | 'rain' | 'bubbles';
+  mode: 'spores' | 'stardust' | 'rain' | 'bubbles' | 'snow';
   basePositions: Float32Array;
   phases: Float32Array;
 }
@@ -64,6 +75,58 @@ export interface FloatingPetal {
   baseX: number;
   baseZ: number;
   phase: number;
+}
+
+export interface StageCaramelReef {
+  id: string;
+  mesh: THREE.Group;
+  pos: THREE.Vector3;
+  radius: number;
+  intact: boolean;
+  respawnTimer: number;
+}
+
+export interface StageFireBrazier {
+  id: string;
+  mesh: THREE.Group;
+  flame: THREE.Object3D | null;
+  light: THREE.PointLight | null;
+  pos: THREE.Vector3;
+  lit: boolean;
+  litTimer: number;
+}
+
+export interface StageFloorGear {
+  mesh: THREE.Object3D;
+  x: number;
+  z: number;
+  r: number;
+  omega: number;
+}
+
+export interface StageLaserEmitter {
+  origin: THREE.Vector3;
+  angle: number;
+  baseAngle: number;
+  sweepSpeed: number;
+  length: number;
+  warnLine: THREE.Mesh;
+  beamMesh: THREE.Mesh;
+  timer: number;
+  phase: 'idle' | 'warn' | 'fire';
+}
+
+export interface StageMapMechanics {
+  tideWaterMesh?: THREE.Mesh;
+  tideFoamMesh?: THREE.Mesh;
+  highlandZones: Array<{ x: number; z: number; r: number }>;
+  caramelReefs: StageCaramelReef[];
+  iceZones: Array<{ x: number; z: number; r: number }>;
+  braziers: StageFireBrazier[];
+  floorGears: StageFloorGear[];
+  laserEmitters: StageLaserEmitter[];
+  noteRings: THREE.Object3D[];
+  dynamicIceOverlay?: THREE.Mesh;
 }
 
 export interface BuiltChapterMap {
@@ -90,6 +153,7 @@ export interface BuiltChapterMap {
   workshopGears: THREE.Object3D[];
   workshopJars: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }>;
   wasdDecal: THREE.Mesh | null;
+  stageMechanics?: StageMapMechanics;
 }
 
 export function rebuildPlazaDecorGroup(
@@ -154,37 +218,273 @@ function createFlowerCluster(mats: MaterialLibrary, color: number): THREE.Group 
   return g;
 }
 
-function createBlossomBush(mats: MaterialLibrary, scale = 1): THREE.Group {
-  const g = new THREE.Group();
-  addContactShadow(g, mats, 0.95);
-  const bushMat = mats.clay(0x63a64a, 0.84);
-  const spots: Array<[number, number, number, number]> = [
-    [0, 0.45, 0, 0.68],
-    [-0.48, 0.35, 0.2, 0.48],
-    [0.5, 0.36, -0.15, 0.5],
-  ];
-  spots.forEach(([x, y, z, r]) => {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), bushMat);
-    m.scale.set(1.1, 0.85, 1.1);
-    m.position.set(x, y, z);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    g.add(m);
+/**
+ * Builds ~410 individually sculpted 3D beveled rounded stone pavers arranged in crisp concentric rings
+ * (alternating dusty rose-pink & warm ivory-cream) over a recessed packed-soil mortar bed,
+ * with tiny moss & grass tufts growing up between the outer stone joints!
+ */
+function build3DCobblestonePlaza(root: THREE.Group, mats: MaterialLibrary) {
+  // Warm packed-earth / sandy mortar bed recessed slightly below the top of the 3D stone pavers
+  const mortarBed = new THREE.Mesh(
+    new THREE.CylinderGeometry(11.3, 11.75, 0.12, 48),
+    mats.groundMats.riverBank
+  );
+  mortarBed.position.set(0, 0.03, 0);
+  mortarBed.receiveShadow = true;
+  root.add(mortarBed);
+
+  // Rounded-corner rectangular stone paver geometry with soft sculpted bevel (1 shared BufferGeometry -> 1 draw call!)
+  const w = 0.84;
+  const d = 0.86;
+  const r = 0.16;
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw + r, -hd);
+  shape.lineTo(hw - r, -hd);
+  shape.quadraticCurveTo(hw, -hd, hw, -hd + r);
+  shape.lineTo(hw, hd - r);
+  shape.quadraticCurveTo(hw, hd, hw - r, hd);
+  shape.lineTo(-hw + r, hd);
+  shape.quadraticCurveTo(-hw, hd, -hw, hd - r);
+  shape.lineTo(-hw, -hd + r);
+  shape.quadraticCurveTo(-hw, -hd, -hw + r, -hd);
+
+  const paverGeo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.09,
+    bevelEnabled: true,
+    bevelThickness: 0.026,
+    bevelSize: 0.026,
+    bevelSegments: 2,
   });
-  const flowerColors = [0xf8c6d4, 0xfff6dc];
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
-    const fl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), mats.clay(flowerColors[i % 2], 0.72));
-    fl.position.set(Math.cos(a) * 0.48, 0.64 + (i % 2) * 0.14, Math.sin(a) * 0.42);
-    g.add(fl);
+  paverGeo.rotateX(Math.PI / 2);
+  paverGeo.center();
+
+  const rand = (seed: number) => {
+    const x = Math.sin(seed * 91.7 + 157.3) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  interface PaverPlacement {
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    tiltX: number;
+    tiltZ: number;
+    sx: number;
+    sz: number;
+    colorHex: number;
   }
-  g.scale.setScalar(scale);
-  return g;
+
+  const placements: PaverPlacement[] = [];
+  const creamPalette = [0xf7ecd8, 0xf2e4cc, 0xeee0c6, 0xfaf0df];
+  const pinkPalette = [0xe8b7c0, 0xe2aeb8, 0xedb8c2, 0xdda7b2];
+
+  // Center circular stone medallion + 10 crisp concentric stone rings radiating out to r = 10.65m
+  const ringRadii = [1.05, 2.08, 3.12, 4.18, 5.24, 6.3, 7.36, 8.42, 9.48, 10.52];
+  let seed = 1;
+  ringRadii.forEach((rad, rIdx) => {
+    const circumference = 2 * Math.PI * rad;
+    const count = Math.max(6, Math.round(circumference / 1.06));
+    const arcPitch = circumference / count;
+    const widthScale = THREE.MathUtils.clamp((arcPitch - 0.16) / w, 0.72, 1.18);
+    const angleOffset = (rIdx % 2) * (Math.PI / count);
+
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + angleOffset;
+      const px = Math.cos(a) * rad;
+      const pz = Math.sin(a) * rad;
+      // Leave tiny organic edge break on outermost ring so meadow grass weaves gently into the plaza edge
+      if (rIdx === ringRadii.length - 1 && rand(seed * 13 + 5) < 0.08) {
+        seed++;
+        continue;
+      }
+
+      const isPink = (rIdx + i) % 2 === 1;
+      const pal = isPink ? pinkPalette : creamPalette;
+      const colorHex = pal[Math.floor(rand(seed * 7 + 3) * pal.length)];
+
+      placements.push({
+        x: px,
+        y: 0.095 + (rand(seed * 5 + 1) - 0.5) * 0.022,
+        z: pz,
+        rotY: -a + Math.PI / 2 + (rand(seed * 3 + 2) - 0.5) * 0.04,
+        tiltX: (rand(seed * 11 + 4) - 0.5) * 0.028,
+        tiltZ: (rand(seed * 17 + 6) - 0.5) * 0.028,
+        sx: widthScale * (0.94 + rand(seed * 19 + 8) * 0.1),
+        sz: 0.92 + rand(seed * 23 + 9) * 0.12,
+        colorHex,
+      });
+      seed++;
+    }
+  });
+
+  // Central cream hearthstone disc
+  const centerStone = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.56, 0.62, 0.13, 18),
+    mats.clay(0xf7ecd8, 0.84)
+  );
+  centerStone.position.set(0, 0.085, 0);
+  centerStone.receiveShadow = true;
+  centerStone.castShadow = true;
+  root.add(centerStone);
+
+  const pavers = new THREE.InstancedMesh(paverGeo, mats.plazaPaver(), placements.length);
+  pavers.receiveShadow = true;
+  pavers.castShadow = true;
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  placements.forEach((p, idx) => {
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(p.tiltX, p.rotY, p.tiltZ);
+    dummy.scale.set(p.sx, 1, p.sz);
+    dummy.updateMatrix();
+    pavers.setMatrixAt(idx, dummy.matrix);
+    col.setHex(p.colorHex);
+    pavers.setColorAt(idx, col);
+  });
+  pavers.instanceMatrix.needsUpdate = true;
+  if (pavers.instanceColor) pavers.instanceColor.needsUpdate = true;
+  pavers.computeBoundingSphere();
+  root.add(pavers);
+
+  // Tiny moss & grass tufts poking up right between the outer stone joints (matching reference!)
+  const creviceCount = 150;
+  const creviceGeo = createGrassTuftGeometry(0x28581f, 0x529233, 0xa8d850);
+  const creviceGrass = new THREE.InstancedMesh(creviceGeo, mats.grassTuft(), creviceCount);
+  creviceGrass.receiveShadow = true;
+  let cIdx = 0;
+  for (let i = 0; i < 320 && cIdx < creviceCount; i++) {
+    const ringIdx = 5 + Math.floor(rand(i * 13 + 7) * 5);
+    const rad = ringRadii[Math.min(ringIdx, ringRadii.length - 1)] + 0.52;
+    const a = rand(i * 17 + 11) * Math.PI * 2;
+    const gx = Math.cos(a) * rad;
+    const gz = Math.sin(a) * rad;
+    // Keep clear of music box footprint
+    if (Math.hypot(gx, gz + 4.2) < 3.4) continue;
+    const sc = 0.42 + rand(i * 19 + 3) * 0.44;
+    dummy.position.set(gx, 0.08, gz);
+    dummy.rotation.set(0, rand(i * 7 + 1) * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * 0.9, sc);
+    dummy.updateMatrix();
+    creviceGrass.setMatrixAt(cIdx, dummy.matrix);
+    cIdx++;
+  }
+  creviceGrass.count = cIdx;
+  creviceGrass.instanceMatrix.needsUpdate = true;
+  creviceGrass.computeBoundingSphere();
+  root.add(creviceGrass);
 }
 
 /**
- * InstancedMesh scatter of daisies, yellow buttercups, 3-leaf clovers, rounded mossy stones,
- * and cute spotted red/cream toadstool mushrooms across the sunlit meadow!
+ * Builds a single crossed 3-blade miniature grass tuft BufferGeometry with rich vertex colors:
+ * deep dark forest-green roots (#244f1c) -> vibrant meadow mid (#4e8c30) -> sunlit yellow-green tips (#a8de54).
+ */
+function createGrassTuftGeometry(
+  baseHex = 0x244f1c,
+  midHex = 0x529233,
+  tipHex = 0xaee055
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const cBase = new THREE.Color(baseHex);
+  const cMid = new THREE.Color(midHex);
+  const cTip = new THREE.Color(tipHex);
+
+  const pushVert = (x: number, y: number, z: number, nx: number, ny: number, nz: number, c: THREE.Color) => {
+    positions.push(x, y, z);
+    normals.push(nx, ny, nz);
+    colors.push(c.r, c.g, c.b);
+  };
+
+  // 3 crossed tapered grass blades rotated at 0, 60, 120 deg for lush 3D silhouette from isometric camera!
+  const bladeAngles = [0, Math.PI / 3, (Math.PI * 2) / 3];
+  const bladeHeights = [0.34, 0.28, 0.31];
+  const bladeLeans = [0.06, -0.05, 0.055];
+  let vertOffset = 0;
+
+  for (let b = 0; b < 3; b++) {
+    const a = bladeAngles[b];
+    const h = bladeHeights[b];
+    const lean = bladeLeans[b];
+    const cosA = Math.cos(a);
+    const sinA = Math.sin(a);
+    const w0 = 0.075;
+    const w1 = 0.048;
+    const nx = -sinA;
+    const nz = cosA;
+
+    // Bottom left & right
+    pushVert(-cosA * w0, 0, -sinA * w0, nx, 0.35, nz, cBase);
+    pushVert(cosA * w0, 0, sinA * w0, nx, 0.35, nz, cBase);
+    // Mid left & right (slight curve)
+    pushVert(-cosA * w1 + nx * lean * 0.4, h * 0.55, -sinA * w1 + nz * lean * 0.4, nx, 0.55, nz, cMid);
+    pushVert(cosA * w1 + nx * lean * 0.4, h * 0.55, sinA * w1 + nz * lean * 0.4, nx, 0.55, nz, cMid);
+    // Tapered tip
+    pushVert(nx * lean, h, nz * lean, nx, 0.85, nz, cTip);
+
+    indices.push(
+      vertOffset + 0, vertOffset + 1, vertOffset + 3,
+      vertOffset + 0, vertOffset + 3, vertOffset + 2,
+      vertOffset + 2, vertOffset + 3, vertOffset + 4
+    );
+    vertOffset += 5;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Builds a cute 4-leaf clover miniature BufferGeometry (4 rounded petal-blades radiating around center).
+ */
+function createFourLeafCloverGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  let vOff = 0;
+
+  for (let l = 0; l < 4; l++) {
+    const a = (l / 4) * Math.PI * 2 + 0.35;
+    const cx = Math.cos(a) * 0.12;
+    const cz = Math.sin(a) * 0.12;
+    const rx = 0.095;
+    const segs = 6;
+
+    // Center of leaf
+    positions.push(cx, 0.075, cz);
+    normals.push(0, 1, 0);
+    const centerIdx = vOff++;
+
+    for (let s = 0; s <= segs; s++) {
+      const sa = (s / segs) * Math.PI * 2;
+      positions.push(cx + Math.cos(sa) * rx, 0.068, cz + Math.sin(sa) * rx);
+      normals.push(0, 1, 0);
+      vOff++;
+    }
+    for (let s = 0; s < segs; s++) {
+      indices.push(centerIdx, centerIdx + 1 + s, centerIdx + 2 + s);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * InstancedMesh scatter of 3400+ 3D wind-sway grass tufts, 4-leaf clovers, white daisies,
+ * yellow wildflowers, rounded stepping stones, and spotted red-cap toadstools across the sunlit meadow!
  */
 function scatterMeadowFlora(root: THREE.Group, mats: MaterialLibrary, groundHeightAt: (x: number, z: number) => number) {
   const dummy = new THREE.Object3D();
@@ -196,15 +496,96 @@ function scatterMeadowFlora(root: THREE.Group, mats: MaterialLibrary, groundHeig
     return x - Math.floor(x);
   };
 
-  const validSpot = (x: number, z: number): boolean => {
-    // Keep center cobblestone plaza clear & avoid river strip
-    if (Math.hypot(x, z) < 11.4) return false;
-    if (Math.abs(x - (11.5 + z * 0.22)) < 4.5 && Math.hypot(x - 10.5, z - 11.2) > 4.2) return false;
+  // Stream local-across distance helper (matches exact stream alignment at (11.5, 2), rotation.y = -0.22)
+  const cosS = Math.cos(0.22);
+  const sinS = Math.sin(0.22);
+  const streamAcrossDist = (x: number, z: number): number => {
+    const dx = x - 11.5;
+    const dz = z - 2;
+    return Math.abs(dx * cosS + dz * sinS);
+  };
+
+  const validSpot = (x: number, z: number, allowCloseToRim = false): boolean => {
+    // Keep center cobblestone plaza clear (allow sparse grass tufts right up to outer rim r=11.05)
+    if (Math.hypot(x, z) < (allowCloseToRim ? 11.05 : 11.45)) return false;
+    // Keep carved dirt riverbank & clear stream channel completely free of grass blades!
+    if (streamAcrossDist(x, z) < 7.65) return false;
+    // Keep wooden bridge deck approaches clear
+    if (Math.hypot(x - 10.5, z - 11.2) < 4.6) return false;
     return true;
   };
 
-  // 1. Instanced Daisies & Yellow Buttercups (160 blossoms!)
-  const flowerCount = 160;
+  // 0. 3400+ Instanced 3D Crossed Wind-Animated Grass Tufts (eliminates flat green ground!)
+  const grassCount = 3400;
+  const grassGeo = createGrassTuftGeometry();
+  const grassMesh = new THREE.InstancedMesh(grassGeo, mats.grassTuft(), grassCount);
+  grassMesh.castShadow = false;
+  grassMesh.receiveShadow = true;
+
+  let gIdx = 0;
+  // Dense organic halo of grass blades kissing the outer cobblestone plaza perimeter (220 tufts)
+  for (let i = 0; i < 240 && gIdx < grassCount; i++) {
+    const a = (i / 240) * Math.PI * 2 + (rand(i * 13 + 5) - 0.5) * 0.08;
+    const r = 10.85 + rand(i * 13 + 7) * 2.1;
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r;
+    if (streamAcrossDist(x, z) < 7.5 || Math.hypot(x - 6.8, z - 9.2) < 2.5) continue;
+    const y = groundHeightAt(x, z);
+    const sc = 0.72 + rand(i * 13 + 11) * 0.65;
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, rand(i * 17) * Math.PI * 2, 0);
+    dummy.scale.set(sc * 1.08, sc * 0.92, sc * 1.08);
+    dummy.updateMatrix();
+    grassMesh.setMatrixAt(gIdx, dummy.matrix);
+    const tintPick = i % 4;
+    color.setHex(tintPick === 0 ? 0xf6ffea : tintPick === 1 ? 0xd9f5c4 : tintPick === 2 ? 0xeaf8d2 : 0xcbe8b4);
+    grassMesh.setColorAt(gIdx, color);
+    gIdx++;
+  }
+  // Lush grass clusters framing the outer edges of the warm brown dirt riverbanks (280 tufts)
+  for (let i = 0; i < 320 && gIdx < grassCount; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const along = -34 + rand(i * 19 + 3) * 68;
+    const across = side * (7.75 + rand(i * 19 + 7) * 2.4);
+    const x = 11.5 + across * cosS - along * sinS;
+    const z = 2 + across * sinS + along * cosS;
+    if (Math.hypot(x, z) < 11.2 || Math.hypot(x - 10.5, z - 11.2) < 4.4) continue;
+    const y = groundHeightAt(x, z);
+    const sc = 0.8 + rand(i * 19 + 11) * 0.68;
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, rand(i * 23) * Math.PI * 2, 0);
+    dummy.scale.set(sc, sc * (0.9 + rand(i * 29) * 0.35), sc);
+    dummy.updateMatrix();
+    grassMesh.setMatrixAt(gIdx, dummy.matrix);
+    color.setHex(i % 3 === 0 ? 0xd6f0bc : i % 3 === 1 ? 0xeafad0 : 0xc8e4ae);
+    grassMesh.setColorAt(gIdx, color);
+    gIdx++;
+  }
+  // Dense meadow-wide 3D grass carpet across playable diorama & surrounding lawns (2900 tufts!)
+  for (let i = 0; i < 5200 && gIdx < grassCount; i++) {
+    const x = -28 + rand(i * 3 + 701) * 74;
+    const z = -34 + rand(i * 3 + 702) * 68;
+    if (!validSpot(x, z, true)) continue;
+    const y = groundHeightAt(x, z);
+    const sc = 0.75 + rand(i * 3 + 703) * 0.72;
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, rand(i * 5 + 17) * Math.PI * 2, 0);
+    dummy.scale.set(sc * 1.06, sc * (0.85 + rand(i * 7 + 19) * 0.4), sc * 1.06);
+    dummy.updateMatrix();
+    grassMesh.setMatrixAt(gIdx, dummy.matrix);
+    const t = i % 5;
+    color.setHex(t === 0 ? 0xffffff : t === 1 ? 0xe2f5c6 : t === 2 ? 0xd2ebba : t === 3 ? 0xf2fce0 : 0xc7e2ae);
+    grassMesh.setColorAt(gIdx, color);
+    gIdx++;
+  }
+  grassMesh.count = gIdx;
+  grassMesh.instanceMatrix.needsUpdate = true;
+  if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
+  grassMesh.computeBoundingSphere();
+  root.add(grassMesh);
+
+  // 1. Instanced White Daisies & Yellow Wildflowers (220 blossoms!)
+  const flowerCount = 220;
   const petalGeo = new THREE.CylinderGeometry(0.22, 0.16, 0.08, 7);
   const flowerMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0.0 });
   const flowers = new THREE.InstancedMesh(petalGeo, flowerMat, flowerCount);
@@ -249,27 +630,31 @@ function scatterMeadowFlora(root: THREE.Group, mats: MaterialLibrary, groundHeig
   root.add(flowers);
   root.add(centers);
 
-  // 2. Instanced Lush Clover Tufts (180 clusters)
-  const cloverCount = 180;
-  const cloverGeo = new THREE.SphereGeometry(0.24, 7, 5);
-  cloverGeo.scale(1.2, 0.38, 1.2);
-  const cloverMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.0 });
+  // 2. Instanced Sculpted Four-Leaf Clovers (240 clusters!)
+  const cloverCount = 240;
+  const cloverGeo = createFourLeafCloverGeometry();
+  const cloverMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.85,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
   const clovers = new THREE.InstancedMesh(cloverGeo, cloverMat, cloverCount);
   clovers.receiveShadow = true;
 
   let cIdx = 0;
-  for (let i = 0; i < 420 && cIdx < cloverCount; i++) {
-    const x = (rand(i * 5 + 11) - 0.35) * 68;
-    const z = (rand(i * 5 + 12) - 0.5) * 64;
-    if (!validSpot(x, z)) continue;
-    const y = groundHeightAt(x, z) + 0.02;
-    const sc = 0.7 + rand(i * 5 + 13) * 0.85;
+  for (let i = 0; i < 600 && cIdx < cloverCount; i++) {
+    const x = -24 + rand(i * 5 + 11) * 66;
+    const z = -30 + rand(i * 5 + 12) * 60;
+    if (!validSpot(x, z, true)) continue;
+    const y = groundHeightAt(x, z) + 0.015;
+    const sc = 0.8 + rand(i * 5 + 13) * 0.9;
     dummy.position.set(x, y, z);
-    dummy.rotation.set(0, rand(i * 7) * Math.PI, 0);
+    dummy.rotation.set(0, rand(i * 7) * Math.PI * 2, 0);
     dummy.scale.set(sc, sc, sc);
     dummy.updateMatrix();
     clovers.setMatrixAt(cIdx, dummy.matrix);
-    color.setHex(i % 2 === 0 ? 0x67a844 : 0x82bf54);
+    color.setHex(i % 3 === 0 ? 0x4b8e30 : i % 3 === 1 ? 0x62a83f : 0x3f7d29);
     clovers.setColorAt(cIdx, color);
     cIdx++;
   }
@@ -643,11 +1028,82 @@ function scatterForestFlora(root: THREE.Group, mats: MaterialLibrary) {
     stump.receiveShadow = true;
     root.add(stump);
   });
+
+  // 5. 1,550 Wind-Animated 3D Instanced Mint Grass & Moss Blades across Forest floor!
+  const forestGrassTarget = 1550;
+  const forestGrassGeo = createGrassTuftGeometry(0x18483c, 0x3b8c72, 0x8de2c2);
+  const forestGrass = new THREE.InstancedMesh(forestGrassGeo, mats.grassTuft(), forestGrassTarget);
+  forestGrass.receiveShadow = true;
+  let fgIdx = 0;
+  for (let i = 0; i < 4200 && fgIdx < forestGrassTarget; i++) {
+    const x = (rand(i * 11 + 601) - 0.44) * 74;
+    const z = (rand(i * 11 + 602) - 0.5) * 62;
+    if (!isClearOfCenters(x, z)) continue;
+    const scXZ = 0.72 + rand(i * 11 + 603) * 0.92;
+    const scY = 0.78 + rand(i * 11 + 604) * 0.95;
+    dummy.position.set(x, -0.02, z);
+    dummy.rotation.set(0, rand(i * 5 + 17) * Math.PI * 2, 0);
+    dummy.scale.set(scXZ, scY, scXZ);
+    dummy.updateMatrix();
+    forestGrass.setMatrixAt(fgIdx, dummy.matrix);
+    fgIdx++;
+  }
+  forestGrass.count = fgIdx;
+  forestGrass.instanceMatrix.needsUpdate = true;
+  forestGrass.computeBoundingSphere();
+  root.add(forestGrass);
+
+  // 6. Flocked Mint Bushes framing the Blacksmith Camp & Forest trail
+  const forestBushCoords: Array<[number, number, number]> = [
+    [-12.2, 14.2, 1.15], [-6.8, 10.6, 0.95], [-5.4, -3.6, 1.1], [6.4, 4.2, 1.05],
+    [7.2, -9.2, 1.0], [12.5, -1.6, 1.12], [23.4, -2.5, 1.2], [11.2, -16.8, 1.05],
+  ];
+  forestBushCoords.forEach(([bx, bz, sc], idx) => {
+    const bush = createFlockedBushProp(mats, sc, idx * 2.1 + 7, 'forest');
+    bush.position.set(bx, 0, bz);
+    bush.rotation.y = idx * 1.15;
+    root.add(bush);
+  });
+}
+
+function scatterRingGrassTufts(
+  root: THREE.Group,
+  mats: MaterialLibrary,
+  innerR: number,
+  outerR: number,
+  count: number,
+  baseHex: number,
+  midHex: number,
+  tipHex: number
+) {
+  const rand = (seed: number) => {
+    const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  const geo = createGrassTuftGeometry(baseHex, midHex, tipHex);
+  const mesh = new THREE.InstancedMesh(geo, mats.grassTuft(), count);
+  mesh.receiveShadow = true;
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < count; i++) {
+    const a = rand(i * 7 + 1) * Math.PI * 2;
+    const t = Math.sqrt(rand(i * 7 + 2));
+    const r = innerR + t * (outerR - innerR);
+    const scXZ = 0.72 + rand(i * 7 + 3) * 0.95;
+    const scY = 0.78 + rand(i * 7 + 4) * 1.05;
+    dummy.position.set(Math.cos(a) * r, -0.04, Math.sin(a) * r);
+    dummy.rotation.set(0, rand(i * 7 + 5) * Math.PI * 2, 0);
+    dummy.scale.set(scXZ, scY, scXZ);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
+  root.add(mesh);
 }
 
 function createAmbientParticles(
   mats: MaterialLibrary,
-  mode: 'spores' | 'stardust' | 'rain' | 'bubbles',
+  mode: 'spores' | 'stardust' | 'rain' | 'bubbles' | 'snow',
   count: number,
   colorHex: number,
   spreadXZ: number,
@@ -737,77 +1193,237 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       return 0;
     };
 
-    // Rich sunlit meadow base terrain
-    const baseTerrain = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), mats.groundMats.meadow);
-    baseTerrain.rotation.x = -Math.PI / 2;
-    baseTerrain.position.y = -0.02;
+    // Rich sunlit meadow base terrain (recessed cleanly under carved river channel so riverbed sits below water!)
+    const terrainGeo = new THREE.PlaneGeometry(200, 200, 64, 64);
+    terrainGeo.rotateX(-Math.PI / 2);
+    const tPos = terrainGeo.attributes.position;
+    const cosSt = Math.cos(0.22);
+    const sinSt = Math.sin(0.22);
+    for (let i = 0; i < tPos.count; i++) {
+      const vx = tPos.getX(i);
+      const vz = tPos.getZ(i);
+      const across = Math.abs((vx - 11.5) * cosSt + (vz - 2) * sinSt);
+      // Carve depression where the sloped dirt riverbank & clear stream sit
+      if (across < 7.6) {
+        const carve = THREE.MathUtils.smoothstep(7.6 - across, 0, 2.2);
+        tPos.setY(i, -0.02 - carve * 0.72);
+      } else {
+        tPos.setY(i, -0.02);
+      }
+    }
+    terrainGeo.computeVertexNormals();
+    const baseTerrain = new THREE.Mesh(terrainGeo, mats.groundMats.meadow);
     baseTerrain.receiveShadow = true;
     root.add(baseTerrain);
 
-    // Sparkling soda stream separating Plaza from Meadow with soft cream sandy shoreline, pebbles & drifting petals
-    const streamBank = new THREE.Mesh(
-      new THREE.PlaneGeometry(14.8, 96),
-      mats.clay(0xecdcbe, 0.88)
-    );
-    streamBank.rotation.x = -Math.PI / 2;
-    streamBank.rotation.z = -0.22;
-    streamBank.position.set(11.5, 0.002, 2);
-    streamBank.receiveShadow = true;
-    root.add(streamBank);
+    // 1. Natural Sloped Undulating Warm Brown Dirt / Fine Sand Riverbank & Submerged Riverbed
+    const bankGeo = new THREE.PlaneGeometry(16.6, 98, 28, 72);
+    bankGeo.rotateX(-Math.PI / 2);
+    const bPos = bankGeo.attributes.position;
+    for (let i = 0; i < bPos.count; i++) {
+      const lx = bPos.getX(i);
+      const lz = bPos.getZ(i);
+      // Organic meandering shoreline offset along stream length
+      const meander = Math.sin(lz * 0.14) * 0.55 + Math.cos(lz * 0.31) * 0.25;
+      const distNorm = Math.abs(lx + meander) / 8.3; // 0 = center channel, 1 = grass rim
+      let y = -0.52;
+      if (distNorm > 0.84) {
+        // Gentle lip tucking cleanly under the grass & moss edge
+        const t = (distNorm - 0.84) / 0.16;
+        y = THREE.MathUtils.lerp(0.03, -0.06, t);
+      } else if (distNorm > 0.56) {
+        // Sloped undulating warm brown dirt & sand bank descending into water!
+        const t = (distNorm - 0.56) / 0.28;
+        const bump = Math.sin(lz * 0.65 + lx * 0.8) * 0.035;
+        y = THREE.MathUtils.lerp(-0.38, 0.03, Math.pow(t, 0.82)) + bump;
+      } else {
+        // Shallow-to-deep sandy riverbed visible beneath the clear refractive water!
+        const t = distNorm / 0.56;
+        y = THREE.MathUtils.lerp(-0.56, -0.38, t * t) + Math.sin(lz * 0.9 + lx * 1.4) * 0.02;
+      }
+      bPos.setY(i, y);
+    }
+    bankGeo.computeVertexNormals();
+    const riverBankMesh = new THREE.Mesh(bankGeo, mats.groundMats.riverBank);
+    riverBankMesh.rotation.y = -0.22;
+    riverBankMesh.position.set(11.5, 0, 2);
+    riverBankMesh.receiveShadow = true;
+    root.add(riverBankMesh);
 
-    const stream = new THREE.Mesh(new THREE.PlaneGeometry(12.6, 95), mats.groundMats.water);
-    stream.rotation.x = -Math.PI / 2;
-    stream.rotation.z = -0.22;
-    stream.position.set(11.5, 0.02, 2);
-    stream.receiveShadow = true;
-    root.add(stream);
-
-    // Smooth rounded river pebbles tucked along both cream shorelines & shallow edges
+    // 2. Varied Riverbank Pebbles, Mossy Shore Rocks & Submerged Riverbed Stones (visible through clear water!)
     const pebbleGeo = new THREE.DodecahedronGeometry(0.46, 1);
-    pebbleGeo.scale(1.28, 0.42, 0.96);
-    const cosS = Math.cos(-0.22);
-    const sinS = Math.sin(-0.22);
-    for (let i = 0; i < 28; i++) {
+    pebbleGeo.scale(1.28, 0.44, 0.96);
+    const cosS = Math.cos(0.22);
+    const sinS = Math.sin(0.22);
+    const foamRockPositions: THREE.Vector3[] = [];
+
+    // 44 Bankside pebbles & mossy boulders hugging both dirt/water transitions
+    for (let i = 0; i < 44; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const along = -26 + i * 2.15 + Math.sin(i * 3.7) * 0.6;
-      const across = side * (5.95 + (i % 3) * 0.48 - (i % 5 === 0 ? 1.1 : 0));
+      const along = -30 + i * 1.48 + Math.sin(i * 3.7) * 0.55;
+      const meander = Math.sin(along * 0.14) * 0.55 + Math.cos(along * 0.31) * 0.25;
+      const isWaterEdge = i % 3 === 0;
+      const across = side * (isWaterEdge ? 5.15 + (i % 2) * 0.45 : 6.15 + (i % 4) * 0.36) - meander;
       const px = 11.5 + across * cosS - along * sinS;
       const pz = 2 + across * sinS + along * cosS;
-      if (Math.hypot(px - 10.5, pz - 11.2) < 3.6) continue;
-      const pebble = new THREE.Mesh(
-        pebbleGeo,
-        mats.clay(i % 3 === 0 ? 0xd9d1c5 : i % 3 === 1 ? 0xcac2b4 : 0xe4dbce, 0.68)
-      );
-      const sc = 0.55 + ((i * 37) % 10) * 0.095;
-      pebble.scale.setScalar(sc);
-      pebble.position.set(px, 0.05, pz);
-      pebble.rotation.y = i * 1.15;
+      if (Math.hypot(px - 10.5, pz - 11.2) < 3.4) continue;
+
+      const isMossy = i % 4 === 1;
+      const rockColor = isMossy ? 0x6b8756 : i % 3 === 0 ? 0x9c9488 : i % 3 === 1 ? 0xb5aa9a : 0x877f75;
+      const pebble = new THREE.Mesh(pebbleGeo, mats.clay(rockColor, 0.84));
+      const sc = isMossy ? 0.95 + ((i * 29) % 10) * 0.08 : 0.48 + ((i * 37) % 10) * 0.09;
+      pebble.scale.set(sc, sc * (isMossy ? 1.25 : 0.92), sc * 0.95);
+      const py = isWaterEdge ? -0.14 : -0.02;
+      pebble.position.set(px, py, pz);
+      pebble.rotation.set((i % 3) * 0.12, i * 1.15, ((i + 1) % 3) * 0.1);
       pebble.receiveShadow = true;
       pebble.castShadow = true;
       root.add(pebble);
+
+      // Add velvety moss cap on mossy river boulders (+ iconic miniature red-spotted mushroom on hero stream rocks!)
+      if (isMossy) {
+        const mossCap = new THREE.Mesh(new THREE.SphereGeometry(0.32 * sc, 8, 6), mats.clay(0x528f36, 0.9));
+        mossCap.scale.set(1.2, 0.42, 1.0);
+        mossCap.position.set(px, py + 0.18 * sc, pz);
+        mossCap.receiveShadow = true;
+        root.add(mossCap);
+
+        if (i === 13 || i === 29) {
+          const mStem = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.24, 8), mats.clay(0xf7ead6, 0.84));
+          mStem.position.set(px + 0.08, py + 0.26 * sc, pz);
+          mStem.castShadow = true;
+          root.add(mStem);
+          const mCap = new THREE.Mesh(
+            new THREE.SphereGeometry(0.24, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
+            mats.spottedMushroomCap()
+          );
+          mCap.position.set(px + 0.08, py + 0.36 * sc, pz);
+          mCap.castShadow = true;
+          root.add(mCap);
+        }
+      }
+
+      if (isWaterEdge && foamRockPositions.length < 18 && along > -22 && along < 24) {
+        foamRockPositions.push(new THREE.Vector3(px, 0, pz));
+      }
+    }
+
+    // 26 Submerged riverbed stones + 18 underwater aquatic moss/grass tufts visible under clear shallow water!
+    for (let i = 0; i < 26; i++) {
+      const along = -24 + i * 2.05;
+      const across = (((i * 67) % 100) / 100 - 0.5) * 8.6;
+      const px = 11.5 + across * cosS - along * sinS;
+      const pz = 2 + across * sinS + along * cosS;
+      const stone = new THREE.Mesh(
+        pebbleGeo,
+        mats.clay(i % 2 === 0 ? 0x8d8576 : 0xa59a86, 0.82)
+      );
+      const sc = 0.52 + ((i * 43) % 10) * 0.095;
+      stone.scale.set(sc, sc * 0.72, sc * 1.05);
+      stone.position.set(px, -0.44 + (Math.abs(across) / 5.0) * 0.14, pz);
+      stone.rotation.y = i * 1.3;
+      stone.receiveShadow = true;
+      root.add(stone);
+    }
+
+    const aquaTuftGeo = createGrassTuftGeometry(0x1f523a, 0x357c58, 0x62aa78);
+    const aquaTufts = new THREE.InstancedMesh(aquaTuftGeo, mats.grassTuft(), 18);
+    const aquaDummy = new THREE.Object3D();
+    for (let i = 0; i < 18; i++) {
+      const along = -20 + i * 2.45;
+      const across = (((i * 53) % 100) / 100 - 0.5) * 6.8;
+      const px = 11.5 + across * cosS - along * sinS;
+      const pz = 2 + across * sinS + along * cosS;
+      const sc = 0.75 + (i % 3) * 0.25;
+      aquaDummy.position.set(px, -0.46, pz);
+      aquaDummy.rotation.set(0, i * 1.4, 0);
+      aquaDummy.scale.set(sc, sc * 0.9, sc);
+      aquaDummy.updateMatrix();
+      aquaTufts.setMatrixAt(i, aquaDummy.matrix);
+    }
+    aquaTufts.instanceMatrix.needsUpdate = true;
+    root.add(aquaTufts);
+
+    // 3. Clear Refractive Shallow Water Shader (transparent banks -> turquoise center + lacy S-meander foam!)
+    const waterGeo = new THREE.PlaneGeometry(13.2, 96, 24, 76);
+    const stream = new THREE.Mesh(waterGeo, mats.shallowWater(foamRockPositions));
+    stream.rotation.x = -Math.PI / 2;
+    stream.rotation.z = -0.22;
+    stream.position.set(11.5, -0.055, 2);
+    stream.renderOrder = 3;
+    root.add(stream);
+
+    // 4. Sculpted Floating Lily Pads with Tiny Lotus Blossoms + Drifting Pastel Petals!
+    const lilyPadShape = new THREE.Shape();
+    lilyPadShape.moveTo(0, 0);
+    lilyPadShape.absarc(0, 0, 0.44, 0.28, Math.PI * 2 - 0.28, false);
+    lilyPadShape.lineTo(0, 0);
+    const lilyPadGeo = new THREE.ExtrudeGeometry(lilyPadShape, {
+      depth: 0.03,
+      bevelEnabled: true,
+      bevelThickness: 0.012,
+      bevelSize: 0.012,
+      bevelSegments: 1,
+    });
+    lilyPadGeo.rotateX(Math.PI / 2);
+    const lilyMatA = mats.clay(0x4c9638, 0.76);
+    const lilyMatB = mats.clay(0x63ab46, 0.76);
+
+    for (let i = 0; i < 12; i++) {
+      const along = -20 + i * 3.8 + Math.sin(i * 2.1) * 0.9;
+      const across = (i % 2 === 0 ? -1 : 1) * (1.8 + (i % 3) * 0.95);
+      const px = 11.5 + across * cosS - along * sinS;
+      const pz = 2 + across * sinS + along * cosS;
+      if (Math.hypot(px - 10.5, pz - 11.2) < 3.5) continue;
+
+      const padGroup = new THREE.Group();
+      const pad = new THREE.Mesh(lilyPadGeo, i % 2 === 0 ? lilyMatA : lilyMatB);
+      const sc = 0.75 + (i % 3) * 0.24;
+      pad.scale.setScalar(sc);
+      pad.receiveShadow = true;
+      padGroup.add(pad);
+
+      // Tiny blooming pastel lotus on every second lily pad!
+      if (i % 2 === 0) {
+        const lotusColor = i % 4 === 0 ? 0xffb8d2 : 0xfff4dc;
+        const lotusMat = mats.clay(lotusColor, 0.78);
+        for (let p = 0; p < 5; p++) {
+          const pa = (p / 5) * Math.PI * 2;
+          const pet = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.19, 5), lotusMat);
+          pet.position.set(Math.cos(pa) * 0.09, 0.09, Math.sin(pa) * 0.09);
+          pet.rotation.z = -Math.cos(pa) * 0.55;
+          pet.rotation.x = Math.sin(pa) * 0.55;
+          padGroup.add(pet);
+        }
+        const stamen = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), mats.clay(0xffd24d, 0.74));
+        stamen.position.y = 0.1;
+        padGroup.add(stamen);
+      }
+
+      padGroup.position.set(px, -0.025, pz);
+      padGroup.rotation.y = i * 1.45;
+      root.add(padGroup);
+      floatingPetals.push({ mesh: padGroup, baseX: px, baseZ: pz, phase: i * 1.37 });
     }
 
     // Floating pastel blossom petals drifting along the shallow shimmering water
-    const petalDriftGeo = new THREE.SphereGeometry(0.14, 7, 5);
-    petalDriftGeo.scale(1.35, 0.22, 0.85);
+    const petalDriftGeo = new THREE.SphereGeometry(0.13, 7, 5);
+    petalDriftGeo.scale(1.35, 0.2, 0.85);
     const petalColors = [0xffd0df, 0xfff8ea, 0xffe49c];
-    for (let i = 0; i < 20; i++) {
-      const along = -22 + i * 2.4;
-      const across = (((i * 73) % 100) / 100 - 0.5) * 9.2;
+    for (let i = 0; i < 14; i++) {
+      const along = -20 + i * 3.1;
+      const across = (((i * 73) % 100) / 100 - 0.5) * 8.2;
       const px = 11.5 + across * cosS - along * sinS;
       const pz = 2 + across * sinS + along * cosS;
-      const petal = new THREE.Mesh(petalDriftGeo, mats.clay(petalColors[i % petalColors.length], 0.65));
-      petal.position.set(px, 0.036, pz);
+      const petal = new THREE.Mesh(petalDriftGeo, mats.clay(petalColors[i % petalColors.length], 0.76));
+      petal.position.set(px, -0.02, pz);
       petal.rotation.y = i * 0.9;
       root.add(petal);
-      floatingPetals.push({ mesh: petal, baseX: px, baseZ: pz, phase: i * 1.17 });
+      floatingPetals.push({ mesh: petal, baseX: px, baseZ: pz, phase: i * 1.17 + 0.5 });
     }
 
-    // 1. Circular Plaza paved with rounded pastel pink & cream cobblestones!
-    const plaza = new THREE.Mesh(new THREE.CylinderGeometry(11.4, 11.7, 0.14, 48), mats.groundMats.plaza);
-    plaza.position.set(0, 0.05, 0);
-    plaza.receiveShadow = true;
-    root.add(plaza);
+    // 1. Concentric 3D Sculpted Cobblestone Plaza (~410 beveled rose-pink & cream stones + moss crevices!)
+    build3DCobblestonePlaza(root, mats);
     walkZones.push({ type: 'circle', x: 0, z: 0, r: 10.8 });
 
     // Intricate Pastel-Pink & Gold Wishing Music Box at (0, -4.2)
@@ -848,7 +1464,7 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       root.add(fence);
     });
 
-    // Cozy terracotta flower pots & flowering bushes tucked near the plaza rim
+    // Cozy terracotta flower pots & 3D-noise flocked blossom bushes tucked near the plaza rim
     const potCoords: Array<[number, number]> = [
       [-10.2, 5.2], [6.2, -9.8], [-3.4, -10.8], [9.8, 4.2],
       [-7.8, -8.8], [5.4, 10.6],
@@ -859,13 +1475,18 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       root.add(pot);
     });
 
+    // Mix sculpted rosette botanical clay-leaf bushes & flocked blossom bushes around plaza & meadow!
     const bushCoords: Array<[number, number, number]> = [
       [-12.2, 5.4, 1.15], [-9.2, -8.8, 1.0], [3.5, -12.4, 1.1],
-      [-6.8, 11.4, 1.05], [13.2, -10.2, 1.2], [16.4, 19.5, 1.1],
+      [-6.8, 11.4, 1.05], [13.2, -10.2, 1.2], [16.4, 19.5, 1.15],
       [-11.8, -5.2, 1.08], [1.2, -13.2, 0.95], [11.6, 5.8, 1.0],
+      [15.8, 17.2, 1.12], [5.8, 14.2, 1.04],
     ];
-    bushCoords.forEach(([bx, bz, sc]) => {
-      const b = createBlossomBush(mats, sc);
+    bushCoords.forEach(([bx, bz, sc], idx) => {
+      const b =
+        idx % 2 === 0
+          ? createBotanicalBushProp(mats, sc, idx * 2.1 + 1.3)
+          : createFlockedBushProp(mats, sc, idx * 2.1 + 1.3);
       b.position.set(bx, groundHeightAt(bx, bz), bz);
       root.add(b);
     });
@@ -888,29 +1509,136 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       plazaFlowers.push(fl);
     }
 
-    // 2. Frosting Wooden Bridge
+    // 2. Micro-Sculpted Longitudinal-Plank Miniature Wooden Bridge (matching reference craft!)
+    // Warm packed-tan dirt approach landings at both ends of the bridge + winding west footpath
+    const dirtLandingGeo = new THREE.CylinderGeometry(3.4, 3.9, 0.06, 24);
+    const eastLanding = new THREE.Mesh(dirtLandingGeo, mats.groundMats.riverBank);
+    eastLanding.scale.set(1.25, 1, 0.92);
+    eastLanding.position.set(16.2, 0.015, 13.8);
+    eastLanding.rotation.y = -0.42;
+    eastLanding.receiveShadow = true;
+    root.add(eastLanding);
+
+    const westDirtTrail = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.65, 0.05, 18), mats.groundMats.riverBank);
+    westDirtTrail.scale.set(3.4, 1, 1.0);
+    westDirtTrail.position.set(-4.2, 0.01, 13.6);
+    westDirtTrail.rotation.y = 0.25;
+    westDirtTrail.receiveShadow = true;
+    root.add(westDirtTrail);
+
     const bridgeGroup = new THREE.Group();
-    bridgeGroup.position.set(10.5, 0.18, 11.2);
+    bridgeGroup.position.set(10.5, 0.2, 11.2);
     bridgeGroup.rotation.y = -0.42;
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.24, 4.4), mats.groundMats.wood);
-    deck.receiveShadow = true;
-    deck.castShadow = true;
-    bridgeGroup.add(deck);
-    [-1, 1].forEach((s) => {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(11.4, 0.18, 0.22), mats.woodPainted(0xc48e5e));
-      rail.position.set(0, 0.72, s * 2.05);
-      rail.castShadow = true;
-      bridgeGroup.add(rail);
-      for (let p = -5; p <= 5; p += 2.5) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.85, 8), mats.woodPainted(0xa06d42));
-        post.position.set(p, 0.42, s * 2.05);
-        post.castShadow = true;
-        bridgeGroup.add(post);
-      }
+
+    // 4 Transverse dark timber sleeper crossbeams beneath the longitudinal oak planks
+    [-4.9, -1.65, 1.65, 4.9].forEach((bx) => {
+      const sleeper = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 4.32), mats.woodPainted(0x6e4528));
+      sleeper.position.set(bx, -0.14, 0);
+      sleeper.castShadow = true;
+      sleeper.receiveShadow = true;
+      bridgeGroup.add(sleeper);
     });
+
+    // 8 Longitudinal beveled honey-oak deck planks running lengthwise (matching the reference bridge!)
+    const longPlankShape = new THREE.Shape();
+    const lpLen = 11.35;
+    const lpWid = 0.43;
+    longPlankShape.moveTo(-lpLen / 2, -lpWid / 2);
+    longPlankShape.lineTo(lpLen / 2, -lpWid / 2);
+    longPlankShape.lineTo(lpLen / 2, lpWid / 2);
+    longPlankShape.lineTo(-lpLen / 2, lpWid / 2);
+    longPlankShape.closePath();
+    const longPlankGeo = new THREE.ExtrudeGeometry(longPlankShape, {
+      depth: 0.13,
+      bevelEnabled: true,
+      bevelThickness: 0.026,
+      bevelSize: 0.022,
+      bevelSegments: 2,
+    });
+    longPlankGeo.rotateX(Math.PI / 2);
+    longPlankGeo.center();
+
+    const plankTones = [0xc9915d, 0xbc834f, 0xc48b58, 0xb37a47, 0xc78f5b];
+    const nailMat = mats.clay(0x4b3324, 0.78);
+    const nailGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.03, 6);
+    const longPlankCount = 8;
+    for (let i = 0; i < longPlankCount; i++) {
+      const pz = -1.78 + i * 0.508; // Crisp 3.4cm shadow seam between every longitudinal plank!
+      const jitterY = Math.sin(i * 2.9) * 0.012;
+      const jitterRotX = Math.cos(i * 3.3) * 0.01;
+      const plank = new THREE.Mesh(longPlankGeo, mats.woodPainted(plankTones[i % plankTones.length]));
+      plank.position.set(0, 0.03 + jitterY, pz);
+      plank.rotation.x = jitterRotX;
+      plank.castShadow = true;
+      plank.receiveShadow = true;
+      bridgeGroup.add(plank);
+
+      // Cute iron nail pairs hammered across the sleeper crossbeams on both bridge ends!
+      [-4.9, 4.9].forEach((nx) => {
+        const nail = new THREE.Mesh(nailGeo, nailMat);
+        nail.position.set(nx, 0.12 + jitterY, pz);
+        bridgeGroup.add(nail);
+      });
+    }
+
+    // Low beveled side timber curbs + 4 rope-coil wrapped corner posts (keeps camera view 100% open like reference!)
+    const ropeMat = mats.clay(0xdcb982, 0.9);
+    const ropeGeo = new THREE.TorusGeometry(0.185, 0.04, 7, 16);
+    [-1, 1].forEach((s) => {
+      // Low carved side guard curb rail (unobstructed isometric sightline!)
+      const sideCurb = new THREE.Mesh(new THREE.BoxGeometry(11.45, 0.24, 0.24), mats.woodPainted(0xae7646));
+      sideCurb.position.set(0, 0.14, s * 2.12);
+      sideCurb.castShadow = true;
+      sideCurb.receiveShadow = true;
+      bridgeGroup.add(sideCurb);
+
+      const curbCap = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.08, 0.28), mats.woodPainted(0xc58d5a));
+      curbCap.position.set(0, 0.28, s * 2.12);
+      curbCap.castShadow = true;
+      curbCap.receiveShadow = true;
+      bridgeGroup.add(curbCap);
+
+      // Short corner posts wrapped neatly in 3 braided hemp rope coils + subtle mid post
+      [-5.25, 0, 5.25].forEach((p) => {
+        const isCorner = Math.abs(p) > 4.5;
+        const post = new THREE.Mesh(
+          new THREE.BoxGeometry(isCorner ? 0.3 : 0.22, isCorner ? 0.86 : 0.52, isCorner ? 0.3 : 0.24),
+          mats.woodPainted(0x946037)
+        );
+        post.position.set(p, isCorner ? 0.36 : 0.22, s * 2.12);
+        post.castShadow = true;
+        post.receiveShadow = true;
+        bridgeGroup.add(post);
+
+        const cap = new THREE.Mesh(
+          new THREE.BoxGeometry(isCorner ? 0.34 : 0.25, 0.08, isCorner ? 0.34 : 0.27),
+          mats.woodPainted(0xb77f50)
+        );
+        cap.position.set(p, isCorner ? 0.82 : 0.5, s * 2.12);
+        bridgeGroup.add(cap);
+
+        if (isCorner) {
+          for (let r = 0; r < 3; r++) {
+            const coil = new THREE.Mesh(ropeGeo, ropeMat);
+            coil.rotation.x = Math.PI / 2 + (r - 1) * 0.04;
+            coil.position.set(p, 0.52 + r * 0.062, s * 2.12);
+            bridgeGroup.add(coil);
+          }
+
+          // Miniature terracotta flower pots perched neatly on the plaza-side bridge corners (matching reference!)
+          if (p < 0) {
+            const miniPot = createFlowerPot(mats);
+            miniPot.scale.setScalar(0.68);
+            miniPot.position.set(p + 0.52, 0.08, s * 1.82);
+            bridgeGroup.add(miniPot);
+          }
+        }
+      });
+    });
+
     // Two gently bobbing pastel pink & sky-blue balloons tied to the plaza-side bridge corner post
     bridgeBalloons = createBridgeBalloons(mats);
-    bridgeBalloons.position.set(-5.0, 0.85, -2.05);
+    bridgeBalloons.position.set(-5.25, 0.82, -2.12);
     bridgeGroup.add(bridgeBalloons);
 
     root.add(bridgeGroup);
@@ -918,8 +1646,8 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     walkZones.push({ type: 'circle', x: 10.5, z: 11.2, r: 3.6 });
     walkZones.push({ type: 'circle', x: 14.5, z: 12.8, r: 3.8 });
 
-    // 3. Meadow Entry (Trigger_Meadow_01)
-    const meadowPad = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 9.2, 0.16, 28), mats.clay(0xa3d46d, 0.86));
+    // 3. Meadow Entry (Trigger_Meadow_01) - deeper rich moss-green harmonizing with 3D grass tufts
+    const meadowPad = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 9.2, 0.16, 28), mats.clay(0x6da642, 0.88));
     meadowPad.position.set(21, 0.04, 14);
     meadowPad.receiveShadow = true;
     root.add(meadowPad);
@@ -931,7 +1659,7 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       const sx = THREE.MathUtils.lerp(24.5, 27.5, Math.sin(t * Math.PI * 0.7));
       const sz = THREE.MathUtils.lerp(8.5, -9.5, t);
       const sy = groundHeightAt(sx, sz);
-      const step = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 6.2, 0.35 + sy, 22), mats.clay(0xaddb74, 0.85));
+      const step = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 6.2, 0.35 + sy, 22), mats.clay(0x74ad48, 0.88));
       step.position.set(sx, (0.35 + sy) * 0.5 - 0.18, sz);
       step.receiveShadow = true;
       root.add(step);
@@ -939,34 +1667,41 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     }
 
     // 5. Dandelion Clearing (Trigger_Clearing_03)
-    const clearing = new THREE.Mesh(new THREE.CylinderGeometry(10.5, 11.4, 1.0, 32), mats.clay(0xb2df7b, 0.85));
+    const clearing = new THREE.Mesh(new THREE.CylinderGeometry(10.5, 11.4, 1.0, 32), mats.clay(0x7ab44d, 0.88));
     clearing.position.set(24, 0.28, -18);
     clearing.receiveShadow = true;
     root.add(clearing);
     walkZones.push({ type: 'circle', x: 24, z: -18, r: 10.0 });
     walkZones.push({ type: 'circle', x: 26, z: -10.5, r: 5.0 });
 
-    // Fluffy giant dandelions ringing the boss clearing
+    // Sculpted giant dandelions with flocked seed-head puffs & leafy bases ringing the boss clearing
+    const dandelionFoliageMat = mats.foliage();
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
       const dx = 24 + Math.cos(a) * 10.2;
       const dz = -18 + Math.sin(a) * 10.2;
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.2, 8), mats.clay(0x69ab4c));
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 2.2, 8), mats.clay(0x528f36, 0.85));
       stem.position.set(dx, 1.6, dz);
+      stem.castShadow = true;
       root.add(stem);
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.68, 12, 10), mats.wool(0xfffaf0));
+      const puff = new THREE.Mesh(
+        createFlockedFoliageGeometry(0.68, 0xe8dec9, 0xfaf4e8, 0xffffff, i * 2.1 + 4, 2),
+        dandelionFoliageMat
+      );
       puff.position.set(dx, 2.8, dz);
       puff.castShadow = true;
+      puff.receiveShadow = true;
       root.add(puff);
     }
 
-    // Portals on Plaza perimeter
+    // Portals on Plaza perimeter — Fresnel thin-film iridescent dream bubble seals when locked!
     const forestPortalMesh = createPortalArch(mats, 0x62d9b2);
     forestPortalMesh.position.set(8.8, 0.12, -5.2);
     forestPortalMesh.rotation.y = -Math.PI * 0.32;
     root.add(forestPortalMesh);
-    const fogWallForest = new THREE.Mesh(new THREE.SphereGeometry(2.3, 14, 12), mats.bubble(0x88e8cc, 0.68));
-    fogWallForest.position.set(8.8, 1.7, -5.2);
+    const fogWallForest = new THREE.Mesh(new THREE.SphereGeometry(2.25, 26, 20), mats.iridescentBubble(0x88f2d4));
+    fogWallForest.position.set(8.8, 1.72, -5.2);
+    fogWallForest.renderOrder = 5;
     root.add(fogWallForest);
     portals.push({
       id: 'to_forest',
@@ -983,8 +1718,9 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     clockPortalMesh.position.set(-8.8, 0.12, -5.2);
     clockPortalMesh.rotation.y = Math.PI * 0.32;
     root.add(clockPortalMesh);
-    const fogWallClock = new THREE.Mesh(new THREE.SphereGeometry(2.3, 14, 12), mats.bubble(0xc8b5ff, 0.68));
-    fogWallClock.position.set(-8.8, 1.7, -5.2);
+    const fogWallClock = new THREE.Mesh(new THREE.SphereGeometry(2.25, 26, 20), mats.iridescentBubble(0xcbb8ff));
+    fogWallClock.position.set(-8.8, 1.72, -5.2);
+    fogWallClock.renderOrder = 5;
     root.add(fogWallClock);
     portals.push({
       id: 'to_clocktower',
@@ -1003,8 +1739,9 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     towerPortalMesh.rotation.y = -0.35;
     towerPortalMesh.scale.setScalar(0.86);
     root.add(towerPortalMesh);
-    const fogWallTower = new THREE.Mesh(new THREE.SphereGeometry(2.0, 14, 12), mats.bubble(0xf5b8ff, 0.65));
-    fogWallTower.position.set(4.5, 1.5, -8.2);
+    const fogWallTower = new THREE.Mesh(new THREE.SphereGeometry(1.95, 24, 18), mats.iridescentBubble(0xffb8f2));
+    fogWallTower.position.set(4.5, 1.52, -8.2);
+    fogWallTower.renderOrder = 5;
     root.add(fogWallTower);
     portals.push({
       id: 'to_tower',
@@ -1023,8 +1760,9 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     workshopPortalMesh.rotation.y = 0.35;
     workshopPortalMesh.scale.setScalar(0.86);
     root.add(workshopPortalMesh);
-    const fogWallWorkshop = new THREE.Mesh(new THREE.SphereGeometry(2.0, 14, 12), mats.bubble(0xffe09c, 0.65));
-    fogWallWorkshop.position.set(-4.5, 1.5, -8.2);
+    const fogWallWorkshop = new THREE.Mesh(new THREE.SphereGeometry(1.95, 24, 18), mats.iridescentBubble(0xffe49c));
+    fogWallWorkshop.position.set(-4.5, 1.52, -8.2);
+    fogWallWorkshop.renderOrder = 5;
     root.add(fogWallWorkshop);
     portals.push({
       id: 'to_workshop',
@@ -1051,18 +1789,22 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       root.add(t);
     });
 
-    // Rolling warm-green sunlit hills framing horizon
-    const hillSpecs: Array<[number, number, number, number, number]> = [
-      [-34, -28, 20, 7.5, 0x84bd56],
-      [48, -28, 22, 9.5, 0x7cb54f],
-      [48, 26, 20, 7.5, 0x8cc45c],
-      [-36, 26, 20, 7.0, 0x89c159],
-      [6, -44, 28, 10.5, 0x82bb54],
+    // Rolling shaded flocked diorama hills framing horizon (deep mossy shadows -> sunlit meadow crests)
+    const hillSpecs: Array<[number, number, number, number]> = [
+      [-34, -28, 20, 7.5],
+      [48, -28, 22, 9.5],
+      [48, 26, 20, 7.5],
+      [-36, 26, 20, 7.0],
+      [6, -44, 28, 10.5],
     ];
-    hillSpecs.forEach(([x, z, r, h, c]) => {
-      const hill = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 12), mats.clay(c, 0.88));
+    hillSpecs.forEach(([x, z, r, h], idx) => {
+      const hill = new THREE.Mesh(
+        createFlockedFoliageGeometry(r, 0x356827, 0x56923a, 0x88c24e, idx * 3.1 + 2, 2),
+        dandelionFoliageMat
+      );
       hill.scale.set(1.2, h / r, 1.0);
       hill.position.set(x, -1.6, z);
+      hill.receiveShadow = true;
       root.add(hill);
     });
 
@@ -1135,7 +1877,7 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       [18, -10, 11.2],
     ];
     pads.forEach(([x, z, r]) => {
-      const pad = new THREE.Mesh(new THREE.CylinderGeometry(r, r + 0.5, 0.14, 28), mats.clay(0x9fd8c4, 0.84));
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(r, r + 0.5, 0.14, 28), mats.clay(0x69ab94, 0.88));
       pad.position.set(x, 0.04, z);
       pad.receiveShadow = true;
       root.add(pad);
@@ -1170,23 +1912,29 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
       root.add(post);
     });
 
-    // Giant Pinecone Bear's Cozy Tree Hollow Landmark
-    const hollow = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 6.4, 8.8, 18), mats.woodPainted(0x885c3c));
+    // Giant Pinecone Bear's Cozy Tree Hollow Landmark — with flocked 3D-noise mint canopy!
+    const hollow = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 6.4, 8.8, 18), mats.woodPainted(0x7c5035));
     hollow.position.set(27, 4.2, -16);
     hollow.castShadow = true;
     hollow.receiveShadow = true;
     root.add(hollow);
-    // Layered mint foliage puffs atop the hollow
-    const hollowPuffs: Array<[number, number, number, number, number]> = [
-      [27, 9.4, -16, 6.4, 0x5ab397],
-      [23.5, 8.2, -13.5, 4.2, 0x6cc4a7],
-      [30.5, 8.4, -14.2, 4.4, 0x4ca186],
-      [26.8, 12.2, -16.4, 4.2, 0x7cd4b7],
+    const hollowFoliageMat = mats.foliage();
+    const hollowPuffs: Array<[number, number, number, number]> = [
+      [27, 9.4, -16, 6.4],
+      [23.5, 8.2, -13.5, 4.2],
+      [30.5, 8.4, -14.2, 4.4],
+      [26.8, 12.2, -16.4, 4.2],
+      [26.2, 8.6, -19.8, 4.5],
     ];
-    hollowPuffs.forEach(([px, py, pz, pr, pc]) => {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(pr, 14, 12), mats.clay(pc, 0.84));
+    hollowPuffs.forEach(([px, py, pz, pr], idx) => {
+      const puff = new THREE.Mesh(
+        createFlockedFoliageGeometry(pr, 0x1a473b, 0x3b866d, 0x86d9bc, idx * 2.3 + 5, 2),
+        hollowFoliageMat
+      );
+      puff.scale.set(1.06, 0.86, 1.06);
       puff.position.set(px, py, pz);
       puff.castShadow = true;
+      puff.receiveShadow = true;
       root.add(puff);
     });
 
@@ -1500,3 +2248,576 @@ export function buildChapterMap(chapter: ChapterId, mats: MaterialLibrary): Buil
     wasdDecal: null,
   };
 }
+
+/**
+ * 7-Theme Data-Driven Stage Diorama Arena Builder (Stages 1-1 ~ 7-3)
+ * Builds compact, lush circular arenas with Chapter 4–7 exclusive mechanics & landmarks.
+ */
+export function buildStageArenaMap(stage: StageConfig, mats: MaterialLibrary): BuiltChapterMap {
+  const root = new THREE.Group();
+  const walkZones: WalkZone[] = [{ type: 'circle', x: 0, z: 0, r: 14.0 }];
+  const obstacles: SolidObstacle[] = [];
+  const portals: MapPortal[] = [];
+  const plazaFlowers: THREE.Group[] = [];
+  const clouds: THREE.Group[] = [];
+  const cloudSeaPuffs: CloudSeaPuff[] = [];
+  const workshopGears: THREE.Object3D[] = [];
+  const workshopJars: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }> = [];
+  let ambientParticles: AmbientParticleField | null = null;
+
+  const stageMechanics: StageMapMechanics = {
+    highlandZones: [],
+    caramelReefs: [],
+    iceZones: [],
+    braziers: [],
+    floorGears: [],
+    laserEmitters: [],
+    noteRings: [],
+  };
+
+  let groundHeightAt = (_x: number, _z: number): number => 0.1;
+
+  const theme = stage.theme;
+
+  if (theme === 'caramel_bay') {
+    // Chapter 4: Caramel Hourglass Bay — Warm orange sand + soda-blue tidal ocean + cream highland reefs + destructible caramel reefs
+    const seaBed = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mats.clay(0x37a8cf, 0.9));
+    seaBed.rotation.x = -Math.PI / 2;
+    seaBed.position.y = -1.6;
+    root.add(seaBed);
+
+    // Wide semi-transparent soda-blue sea whose Y smoothly rises/recedes every 15s!
+    const tideWaterMesh = new THREE.Mesh(new THREE.PlaneGeometry(220, 220), mats.groundMats.sodaSea);
+    tideWaterMesh.rotation.x = -Math.PI / 2;
+    tideWaterMesh.position.y = -0.22;
+    tideWaterMesh.receiveShadow = true;
+    root.add(tideWaterMesh);
+    stageMechanics.tideWaterMesh = tideWaterMesh;
+
+    // White shoreline foam ring
+    const tideFoamMesh = new THREE.Mesh(
+      new THREE.RingGeometry(13.4, 15.6, 56),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    tideFoamMesh.rotation.x = -Math.PI / 2;
+    tideFoamMesh.position.y = -0.18;
+    root.add(tideFoamMesh);
+    stageMechanics.tideFoamMesh = tideFoamMesh;
+
+    // Warm orange beach sand island
+    const sandIsland = new THREE.Mesh(new THREE.CylinderGeometry(14.8, 16.4, 0.95, 52), mats.groundMats.sand);
+    sandIsland.position.y = -0.38;
+    sandIsland.receiveShadow = true;
+    root.add(sandIsland);
+
+    // 4 Cream Highland Reef plateaus (safe dry ground during high tide!)
+    const highlandCoords: Array<[number, number, number]> = [
+      [-6.8, -5.8, 3.6],
+      [6.8, -5.8, 3.6],
+      [-7.2, 5.4, 3.4],
+      [7.2, 5.4, 3.4],
+    ];
+    highlandCoords.forEach(([hx, hz, hr]) => {
+      const plateau = new THREE.Mesh(new THREE.CylinderGeometry(hr, hr + 0.65, 0.62, 24), mats.clay(0xfff1dc, 0.82));
+      plateau.position.set(hx, 0.24, hz);
+      plateau.receiveShadow = true;
+      plateau.castShadow = true;
+      root.add(plateau);
+      stageMechanics.highlandZones.push({ x: hx, z: hz, r: hr });
+    });
+
+    groundHeightAt = (x: number, z: number): number => {
+      for (const h of stageMechanics.highlandZones) {
+        const d = Math.hypot(x - h.x, z - h.z);
+        if (d < h.r + 0.55) {
+          return 0.1 + 0.45 * THREE.MathUtils.smoothstep(h.r + 0.55 - d, 0, 0.65);
+        }
+      }
+      return 0.1;
+    };
+
+    // 4 Destructible Caramel Reef Rocks (used for scenic cover & Crab King crash-stun!)
+    const reefCoords: Array<[number, number]> = [
+      [0, -8.5],
+      [-8.8, 0],
+      [8.8, 0],
+      [0, 6.2],
+    ];
+    reefCoords.forEach(([rx, rz], idx) => {
+      const reef = createCaramelReefProp(mats);
+      reef.position.set(rx, groundHeightAt(rx, rz) - 0.04, rz);
+      reef.rotation.y = idx * 1.45;
+      root.add(reef);
+      stageMechanics.caramelReefs.push({
+        id: `reef_${idx}`,
+        mesh: reef,
+        pos: new THREE.Vector3(rx, 0.1, rz),
+        radius: 1.55,
+        intact: true,
+        respawnTimer: 0,
+      });
+    });
+
+    // Scattered seashells, starfish, coastal shoreline pebbles & distant caramel boulders
+    const shorePebbleGeo = new THREE.DodecahedronGeometry(0.46, 1);
+    shorePebbleGeo.scale(1.25, 0.45, 0.95);
+    for (let i = 0; i < 22; i++) {
+      const a = (i / 22) * Math.PI * 2 + 0.14;
+      const r = 14.3 + (i % 3) * 0.42;
+      const pColor = i % 3 === 0 ? 0xba8d62 : i % 3 === 1 ? 0xd4ad82 : 0x9c7b5a;
+      const peb = new THREE.Mesh(shorePebbleGeo, mats.clay(pColor, 0.86));
+      const sc = 0.65 + (i % 4) * 0.24;
+      peb.scale.setScalar(sc);
+      peb.position.set(Math.cos(a) * r, -0.02, Math.sin(a) * r);
+      peb.rotation.y = i * 1.2;
+      peb.receiveShadow = true;
+      peb.castShadow = true;
+      root.add(peb);
+    }
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2 + 0.2;
+      const r = 11.4 + (i % 3) * 0.9;
+      const shell = createSeaShellProp(mats, i % 2 === 0);
+      shell.position.set(Math.cos(a) * r, 0.1, Math.sin(a) * r);
+      shell.rotation.y = i * 1.1;
+      root.add(shell);
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const rock = createCaramelReefProp(mats);
+      rock.scale.setScalar(1.8 + (i % 2) * 0.7);
+      rock.position.set(Math.cos(a) * 26, -0.6, Math.sin(a) * 26);
+      rock.rotation.y = i * 0.9;
+      root.add(rock);
+    }
+
+    ambientParticles = createAmbientParticles(mats, 'spores', 68, 0xffe49c, 34, 0.8, 6.5, 0.7);
+    root.add(ambientParticles.points);
+  } else if (theme === 'snow_peak') {
+    // Chapter 5: Strawberry Snow Peak — Fluffy cream snow + glossy pale-blue ice rink + fire braziers + snow cabin + snowflakes
+    const snowBackdrop = new THREE.Mesh(new THREE.PlaneGeometry(220, 220), mats.groundMats.snow);
+    snowBackdrop.rotation.x = -Math.PI / 2;
+    snowBackdrop.position.y = -0.15;
+    snowBackdrop.receiveShadow = true;
+    root.add(snowBackdrop);
+
+    const snowArena = new THREE.Mesh(new THREE.CylinderGeometry(14.8, 15.6, 0.45, 48), mats.groundMats.snow);
+    snowArena.position.y = -0.12;
+    snowArena.receiveShadow = true;
+    root.add(snowArena);
+
+    // Glossy Pale-Blue Ice Rink (roughness: 0.15) with low-friction skating inertia
+    const iceRadius = stage.stageType === 'boss' ? 9.4 : 8.2;
+    const iceRink = new THREE.Mesh(new THREE.CylinderGeometry(iceRadius, iceRadius + 0.3, 0.08, 44), mats.groundMats.ice);
+    iceRink.position.set(0, 0.11, -0.5);
+    iceRink.receiveShadow = true;
+    root.add(iceRink);
+    stageMechanics.iceZones.push({ x: 0, z: -0.5, r: iceRadius });
+
+    // 3 Relightable Fire Braziers (warm player & melt Penguin Boss Ice Armor!)
+    const brazierCoords: Array<[number, number]> = [
+      [-8.5, -5.2],
+      [8.5, -5.2],
+      [0, 8.8],
+    ];
+    brazierCoords.forEach(([bx, bz], idx) => {
+      const brazier = createFireBrazierProp(mats);
+      brazier.position.set(bx, 0.1, bz);
+      root.add(brazier);
+      const flame = brazier.getObjectByName('brazierFlame') ?? null;
+      const light = (brazier.getObjectByName('brazierLight') as THREE.PointLight | undefined) ?? null;
+      stageMechanics.braziers.push({
+        id: `brazier_${idx}`,
+        mesh: brazier,
+        flame,
+        light,
+        pos: new THREE.Vector3(bx, 0.1, bz),
+        lit: true,
+        litTimer: 20 + idx * 5,
+      });
+      obstacles.push({ x: bx, z: bz, r: 0.95 });
+    });
+
+    // Cozy warm-lit Strawberry Snow Cabin on northern hillside
+    const cabin = createSnowCabinProp(mats);
+    cabin.position.set(-14.5, 0.05, -14.2);
+    cabin.rotation.y = 0.52;
+    root.add(cabin);
+
+    // Strawberry-ornamented Snow Pines ringing perimeter (keeping SE camera view clean)
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      if (Math.cos(a) > 0.25 && Math.sin(a) > 0.25) continue;
+      const dist = 17.8 + (i % 3) * 3.2;
+      const pine = createSnowPineProp(mats, 1.05 + (i % 3) * 0.25);
+      pine.position.set(Math.cos(a) * dist, -0.05, Math.sin(a) * dist);
+      pine.rotation.y = i * 1.1;
+      root.add(pine);
+    }
+
+    // Frosted berry bushes ringing perimeter for rich miniature craft silhouette
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + 0.22;
+      if (Math.cos(a) > 0.35 && Math.sin(a) > 0.35) continue;
+      const bush = createFlockedBushProp(mats, 1.05 + (i % 2) * 0.2, i * 1.9 + 3, 'snow');
+      bush.position.set(Math.cos(a) * 15.6, 0.02, Math.sin(a) * 15.6);
+      bush.rotation.y = i * 0.9;
+      root.add(bush);
+    }
+
+    // Soft cool-shadowed snowy hills on horizon
+    const hillCoords: Array<[number, number, number]> = [
+      [-34, -26, 18], [32, -30, 20], [-28, 22, 16], [8, -42, 24],
+    ];
+    hillCoords.forEach(([hx, hz, hr]) => {
+      const hill = new THREE.Mesh(new THREE.SphereGeometry(hr, 16, 12), mats.wool(0xe5effa));
+      hill.scale.set(1.25, 0.42, 1.0);
+      hill.position.set(hx, -2.5, hz);
+      hill.receiveShadow = true;
+      root.add(hill);
+    });
+
+    // Gentle falling snowflakes!
+    ambientParticles = createAmbientParticles(mats, 'snow', 150, 0xffffff, 38, 0.5, 14.0, 0.65);
+    root.add(ambientParticles.points);
+  } else if (theme === 'cocoa_crypt') {
+    // Chapter 6: Cocoa Gear Crypt — Cocoa brick floor + brushed brass walls/pipes + rotating floor gears + laser pillars
+    const darkBackdrop = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), mats.clay(0x281812, 0.94));
+    darkBackdrop.rotation.x = -Math.PI / 2;
+    darkBackdrop.position.y = -0.8;
+    root.add(darkBackdrop);
+
+    const floor = new THREE.Mesh(new THREE.CylinderGeometry(14.8, 15.2, 0.45, 48), mats.groundMats.cocoaBrick);
+    floor.position.y = -0.12;
+    floor.receiveShadow = true;
+    root.add(floor);
+
+    const brassRim = new THREE.Mesh(new THREE.TorusGeometry(14.85, 0.38, 14, 56), mats.groundMats.brushedBrass);
+    brassRim.rotation.x = Math.PI / 2;
+    brassRim.position.y = 0.16;
+    root.add(brassRim);
+
+    // Curved cocoa-and-brass clockwork walls + pipes along north & west sides
+    const wall = new THREE.Mesh(
+      new THREE.CylinderGeometry(15.6, 15.6, 8.8, 42, 1, true, Math.PI * 0.65, Math.PI * 1.15),
+      new THREE.MeshStandardMaterial({ color: 0x4e3022, roughness: 0.85, side: THREE.BackSide })
+    );
+    wall.position.y = 4.2;
+    root.add(wall);
+
+    // Vintage brass wall gears & warm orange sconce lights
+    const wallGearSpecs: Array<[number, number, number, number, number]> = [
+      [-10.8, 4.2, -11.4, 3.4, 0.65],
+      [0, 5.0, -15.2, 4.2, 0],
+      [10.8, 4.2, -11.4, 3.4, -0.65],
+    ];
+    wallGearSpecs.forEach(([gx, gy, gz, rad, ry]) => {
+      const gWall = createWorkshopGearWall(mats, rad);
+      gWall.position.set(gx, gy, gz);
+      gWall.rotation.y = ry;
+      root.add(gWall);
+      workshopGears.push(gWall);
+    });
+
+    // Warm orange wall-sconce PointLights
+    [[-10, 4.5, -10], [10, 4.5, -10], [0, 7.5, 0]].forEach(([lx, ly, lz], idx) => {
+      const light = new THREE.PointLight(0xffa44c, idx === 2 ? 3.2 : 2.6, 26, 1.35);
+      light.position.set(lx, ly, lz);
+      root.add(light);
+    });
+
+    // 3 Nested Giant Rotating Brass Floor Gears (carry standing player tangentially!)
+    const floorGearSpecs: Array<[number, number, number, number, number]> = [
+      [0, -0.5, 5.2, 14, 0.42],
+      [-7.2, 3.8, 3.4, 10, -0.62],
+      [7.2, 3.8, 3.4, 10, -0.62],
+    ];
+    floorGearSpecs.forEach(([gx, gz, rad, teeth, omega]) => {
+      const gMesh = new THREE.Mesh(createGearGeometry(rad, rad * 0.8, teeth, 0.14), mats.groundMats.brushedBrass);
+      gMesh.rotation.x = Math.PI / 2;
+      gMesh.position.set(gx, 0.12, gz);
+      gMesh.receiveShadow = true;
+      root.add(gMesh);
+      stageMechanics.floorGears.push({ mesh: gMesh, x: gx, z: gz, r: rad, omega });
+    });
+
+    // Clockwork Laser Turret Pillars (if stage includes 'laser' mechanic)
+    if (stage.mechanics.includes('laser')) {
+      const laserPositions: Array<[number, number, number]> =
+        stage.stageType === 'boss'
+          ? [[-12.6, -4.5, 0.25], [12.6, -4.5, Math.PI - 0.25], [0, -12.6, Math.PI / 2]]
+          : [[-12.6, 0, 0], [12.6, 0, Math.PI]];
+      laserPositions.forEach(([lx, lz, baseAng], idx) => {
+        const pillar = createLaserPillarProp(mats);
+        pillar.position.set(lx, 0.1, lz);
+        root.add(pillar);
+        obstacles.push({ x: lx, z: lz, r: 0.9 });
+
+        const beamLen = 25.0;
+        const warnGeo = new THREE.PlaneGeometry(beamLen, 0.28);
+        warnGeo.translate(beamLen * 0.5, 0, 0);
+        const warnLine = new THREE.Mesh(
+          warnGeo,
+          new THREE.MeshBasicMaterial({
+            color: 0xffe484,
+            transparent: true,
+            opacity: 0.55,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        warnLine.rotation.x = -Math.PI / 2;
+        warnLine.position.set(lx, 0.26, lz);
+        warnLine.visible = false;
+        root.add(warnLine);
+
+        const beamGeo = new THREE.CylinderGeometry(0.24, 0.24, beamLen, 10);
+        beamGeo.rotateZ(-Math.PI / 2);
+        beamGeo.translate(beamLen * 0.5, 0, 0);
+        const beamMesh = new THREE.Mesh(
+          beamGeo,
+          new THREE.MeshBasicMaterial({
+            color: 0xff7058,
+            transparent: true,
+            opacity: 0.9,
+          })
+        );
+        beamMesh.position.set(lx, 1.15, lz);
+        beamMesh.visible = false;
+        root.add(beamMesh);
+
+        stageMechanics.laserEmitters.push({
+          origin: new THREE.Vector3(lx, 1.15, lz),
+          angle: baseAng,
+          baseAngle: baseAng,
+          sweepSpeed: idx % 2 === 0 ? 0.32 : -0.32,
+          length: beamLen,
+          warnLine,
+          beamMesh,
+          timer: idx * 2.0,
+          phase: 'idle',
+        });
+      });
+    }
+
+    ambientParticles = createAmbientParticles(mats, 'stardust', 85, 0xffd27a, 30, 0.6, 7.2, 0.72);
+    root.add(ambientParticles.points);
+  } else if (theme === 'rainbow_sanctuary') {
+    // Chapter 7: Rainbow Star-Sugar Sanctuary — Aurora sky + cloud sea + gold-veined marble floating island + rotating note rings
+    const auroraAbyss = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), mats.clay(0x362d6e, 0.94));
+    auroraAbyss.rotation.x = -Math.PI / 2;
+    auroraAbyss.position.y = -6.0;
+    root.add(auroraAbyss);
+
+    // Floating pastel cloud sea puffs encircling the sanctuary
+    const puffMats = [mats.wool(0xfff8fc), mats.wool(0xeee8ff), mats.wool(0xe2f6ff)];
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * Math.PI * 2;
+      const rad = 18.2 + (i % 3) * 2.2;
+      const baseY = -1.35 - (i % 2) * 0.5;
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(2.4 + (i % 3) * 0.5, 14, 12), puffMats[i % puffMats.length]);
+      puff.scale.set(1.25, 0.78, 1.25);
+      puff.position.set(Math.cos(a) * rad, baseY, Math.sin(a) * rad);
+      root.add(puff);
+      cloudSeaPuffs.push({ mesh: puff, baseY, phase: a * 3 });
+    }
+
+    // Luminous Gold-Veined Cream Marble Floating Island
+    const island = new THREE.Mesh(new THREE.CylinderGeometry(14.9, 13.4, 1.4, 56), mats.groundMats.auroraMarble);
+    island.position.y = -0.6;
+    island.receiveShadow = true;
+    root.add(island);
+
+    const goldBezel = new THREE.Mesh(new THREE.TorusGeometry(15.0, 0.34, 14, 60), mats.starFinial());
+    goldBezel.rotation.x = Math.PI / 2;
+    goldBezel.position.y = 0.16;
+    root.add(goldBezel);
+
+    // Toggleable Frosted Ice Overlay (activated dynamically during Stage 7-2 & Owl Boss Phase 2!)
+    const dynamicIceOverlay = new THREE.Mesh(
+      new THREE.CylinderGeometry(13.8, 13.8, 0.06, 48),
+      new THREE.MeshPhysicalMaterial({
+        color: 0xbceeff,
+        roughness: 0.15,
+        metalness: 0.05,
+        clearcoat: 0.9,
+        transparent: true,
+        opacity: 0.58,
+      })
+    );
+    dynamicIceOverlay.position.y = 0.12;
+    dynamicIceOverlay.visible = false;
+    root.add(dynamicIceOverlay);
+    stageMechanics.dynamicIceOverlay = dynamicIceOverlay;
+
+    // 2 Rotating Luminous Musical Note Rings hovering above the sanctuary!
+    const ring1 = createNoteRingProp(mats, 16.5);
+    ring1.position.y = 3.8;
+    root.add(ring1);
+    stageMechanics.noteRings.push(ring1);
+
+    const ring2 = createNoteRingProp(mats, 19.2);
+    ring2.position.y = 7.4;
+    ring2.rotation.z = 0.14;
+    root.add(ring2);
+    stageMechanics.noteRings.push(ring2);
+
+    // Rainbow aurora point lights
+    const lPink = new THREE.PointLight(0xffa8df, 2.8, 36, 1.3);
+    lPink.position.set(-9, 7, -6);
+    root.add(lPink);
+    const lCyan = new THREE.PointLight(0x88ecff, 2.8, 36, 1.3);
+    lCyan.position.set(9, 7, 6);
+    root.add(lCyan);
+
+    ambientParticles = createAmbientParticles(mats, 'stardust', 150, 0xffe8a6, 48, 0.8, 12.5, 0.95);
+    root.add(ambientParticles.points);
+  } else if (theme === 'forest') {
+    // Chapter 2 Compact Stage Diorama Arena (2-1 ~ 2-3)
+    const baseTerrain = new THREE.Mesh(new THREE.PlaneGeometry(180, 180), mats.groundMats.forest);
+    baseTerrain.rotation.x = -Math.PI / 2;
+    baseTerrain.position.y = -0.06;
+    baseTerrain.receiveShadow = true;
+    root.add(baseTerrain);
+
+    const arena = new THREE.Mesh(new THREE.CylinderGeometry(14.6, 15.2, 0.24, 48), mats.clay(0x69ab94, 0.88));
+    arena.position.y = 0;
+    arena.receiveShadow = true;
+    root.add(arena);
+
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      if (Math.cos(a) > 0.25 && Math.sin(a) > 0.25) continue;
+      const pine = createTreeProp(mats, 'forest', 1.15 + (i % 3) * 0.22);
+      pine.position.set(Math.cos(a) * 17.8, 0, Math.sin(a) * 17.8);
+      root.add(pine);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.35;
+      if (Math.cos(a) > 0.35 && Math.sin(a) > 0.35) continue;
+      const bush = createFlockedBushProp(mats, 1.05, i * 1.7 + 4, 'forest');
+      bush.position.set(Math.cos(a) * 15.8, 0, Math.sin(a) * 15.8);
+      root.add(bush);
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const lantern = createForestLanternPost(mats, true);
+      lantern.position.set(Math.cos(a) * 13.2, 0.1, Math.sin(a) * 13.2);
+      root.add(lantern);
+    }
+
+    scatterRingGrassTufts(root, mats, 14.9, 28.0, 900, 0x18483c, 0x3b8c72, 0x8de2c2);
+
+    ambientParticles = createAmbientParticles(mats, 'spores', 90, 0xffe999, 36, 0.6, 5.6, 0.82);
+    root.add(ambientParticles.points);
+  } else if (theme === 'clocktower') {
+    // Chapter 3 Compact Stage Diorama Arena (3-1 ~ 3-3)
+    const twilightAbyss = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), mats.clay(0x2a224d, 0.94));
+    twilightAbyss.rotation.x = -Math.PI / 2;
+    twilightAbyss.position.y = -5.4;
+    root.add(twilightAbyss);
+
+    const puffMat = mats.wool(0xfffaf2);
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(2.3 + (i % 2) * 0.5, 12, 10), puffMat);
+      puff.scale.set(1.2, 0.8, 1.2);
+      puff.position.set(Math.cos(a) * 18.0, -1.2, Math.sin(a) * 18.0);
+      root.add(puff);
+      cloudSeaPuffs.push({ mesh: puff, baseY: -1.2, phase: a * 3 });
+    }
+
+    const arena = new THREE.Mesh(new THREE.CylinderGeometry(14.8, 13.8, 1.1, 52), mats.groundMats.clocktower);
+    arena.position.y = -0.45;
+    arena.receiveShadow = true;
+    root.add(arena);
+
+    const goldBezel = new THREE.Mesh(new THREE.TorusGeometry(14.9, 0.34, 12, 56), mats.gold());
+    goldBezel.rotation.x = Math.PI / 2;
+    goldBezel.position.y = 0.16;
+    root.add(goldBezel);
+
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const lamp = createTreeProp(mats, 'clocktower', 1.1);
+      lamp.position.set(Math.cos(a) * 14.0, 0.1, Math.sin(a) * 14.0);
+      root.add(lamp);
+    }
+
+    ambientParticles = createAmbientParticles(mats, 'stardust', 120, 0xffe49c, 42, 1.0, 12.0, 0.9);
+    root.add(ambientParticles.points);
+  } else {
+    // Chapter 1 Compact Meadow Stage Diorama Arena (1-1 ~ 1-3)
+    const baseTerrain = new THREE.Mesh(new THREE.PlaneGeometry(180, 180), mats.groundMats.meadow);
+    baseTerrain.rotation.x = -Math.PI / 2;
+    baseTerrain.position.y = -0.06;
+    baseTerrain.receiveShadow = true;
+    root.add(baseTerrain);
+
+    const arena = new THREE.Mesh(new THREE.CylinderGeometry(14.6, 15.2, 0.24, 48), mats.groundMats.plaza);
+    arena.position.y = 0;
+    arena.receiveShadow = true;
+    root.add(arena);
+
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      if (Math.cos(a) > 0.25 && Math.sin(a) > 0.25) continue;
+      const t = createTreeProp(mats, 'meadow', 1.15 + (i % 3) * 0.2);
+      t.position.set(Math.cos(a) * 17.5, 0, Math.sin(a) * 17.5);
+      root.add(t);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.3;
+      const fence = createBuntingFence(mats, 4.2);
+      fence.position.set(Math.cos(a) * 15.4, 0.04, Math.sin(a) * 15.4);
+      fence.rotation.y = -a + Math.PI / 2;
+      root.add(fence);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.82;
+      if (Math.cos(a) > 0.35 && Math.sin(a) > 0.35) continue;
+      const bush = createFlockedBushProp(mats, 1.05, i * 2.1 + 1, 'meadow');
+      bush.position.set(Math.cos(a) * 16.0, 0, Math.sin(a) * 16.0);
+      root.add(bush);
+    }
+
+    scatterRingGrassTufts(root, mats, 15.0, 28.0, 900, 0x244f1c, 0x529233, 0xaee055);
+
+    ambientParticles = createAmbientParticles(mats, 'spores', 75, 0xffe896, 32, 0.6, 5.5, 0.72);
+    root.add(ambientParticles.points);
+  }
+
+  return {
+    id: theme === 'forest' ? 'forest' : theme === 'clocktower' ? 'clocktower' : 'meadow',
+    root,
+    spawnPos: new THREE.Vector3(0, groundHeightAt(0, 8.6), 8.6),
+    walkZones,
+    obstacles,
+    groundHeightAt,
+    musicBox: null,
+    gachaMachine: null,
+    plazaDecorGroup: null,
+    plazaLampLights: [],
+    hotAirBalloon: null,
+    bridgeBalloons: null,
+    floatingPetals: [],
+    portals,
+    plazaFlowers,
+    clouds,
+    cloudSeaPuffs,
+    ambientParticles,
+    rainParticles: null,
+    auroraBubbles: null,
+    workshopGears,
+    workshopJars,
+    wasdDecal: null,
+    stageMechanics,
+  };
+}
+

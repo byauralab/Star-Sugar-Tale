@@ -1,5 +1,27 @@
 export type ChapterId = 'meadow' | 'forest' | 'clocktower' | 'workshop';
 
+export type StageThemeId =
+  | 'meadow'
+  | 'forest'
+  | 'clocktower'
+  | 'caramel_bay'
+  | 'snow_peak'
+  | 'cocoa_crypt'
+  | 'rainbow_sanctuary';
+
+export type StageMechanicId =
+  | 'tide'
+  | 'ice'
+  | 'cold'
+  | 'gear'
+  | 'laser'
+  | 'wind'
+  | 'aurora_shift';
+
+export type StageType = 'intro' | 'explore' | 'boss';
+
+export type UnlockableSkillId = 'charged_heavy' | 'double_dash';
+
 export type GameScreen = 'title' | 'playing' | 'paused' | 'victory';
 
 export type WeaponId = 'none' | 'spoon' | 'lollipop' | 'starwand';
@@ -51,9 +73,16 @@ export type EnemyType =
   | 'mushroom'
   | 'shellbug'
   | 'bat'
+  | 'marshmallow_priest'
+  | 'caramel_slime'
+  | 'biscuit_shield'
   | 'boss_jelly'
   | 'boss_bear'
-  | 'boss_whale';
+  | 'boss_whale'
+  | 'boss_crab'
+  | 'boss_penguin'
+  | 'boss_knight'
+  | 'boss_owl';
 
 export type NpcId = 'bobo' | 'tuantuan' | 'blacksmith' | 'tailor' | 'clockwork_sprite';
 
@@ -76,10 +105,104 @@ export type QuestNodeId =
 
 export interface DialogueLine {
   speaker: string;
-  speakerId: NpcId | 'player' | 'boss_jelly' | 'boss_bear' | 'boss_whale' | 'system';
+  speakerId:
+    | NpcId
+    | 'player'
+    | 'boss_jelly'
+    | 'boss_bear'
+    | 'boss_whale'
+    | 'boss_crab'
+    | 'boss_penguin'
+    | 'boss_knight'
+    | 'boss_owl'
+    | 'system';
   emotion?: string;
   emote?: EmoteType;
   text: string;
+}
+
+export interface StageWaveEnemySpawn {
+  type: EnemyType;
+  count: number;
+  elite?: boolean;
+}
+
+export interface StageWaveDef {
+  label?: string;
+  enemies: StageWaveEnemySpawn[];
+}
+
+export interface StageStarConditions {
+  clear: boolean;
+  minHpRatio: number; // e.g. 0.5 (>50% HP)
+  maxSeconds: number;
+}
+
+export interface StageConfig {
+  id: string; // "1-1" .. "7-3"
+  chapter: number; // 1..7
+  title: string;
+  theme: StageThemeId;
+  stageType: StageType;
+  mechanics: StageMechanicId[];
+  waves: StageWaveDef[];
+  bossId?: EnemyType;
+  statScale: number;
+  storyDialog: {
+    intro: DialogueLine[];
+    outro: DialogueLine[];
+  };
+  starConditions: StageStarConditions;
+  rewards: {
+    starSugar: number;
+    stardustCrystals: number;
+    unlockSkill?: UnlockableSkillId;
+  };
+}
+
+export interface ActiveStageHudState {
+  stageId: string;
+  chapter: number;
+  title: string;
+  theme: StageThemeId;
+  waveIndex: number;
+  totalWaves: number;
+  elapsedSeconds: number;
+  maxSeconds: number;
+  mechanics: StageMechanicId[];
+  tideHigh: boolean;
+  tideCountdown: number;
+  auroraMode?: 'normal' | 'ice' | 'wind';
+}
+
+export interface StageClearSummary {
+  stageId: string;
+  title: string;
+  stars: number;
+  condClear: boolean;
+  condHp: boolean;
+  condTime: boolean;
+  elapsedSeconds: number;
+  maxSeconds: number;
+  hpRatio: number;
+  rewardSugar: number;
+  rewardCrystals: number;
+  unlockedSkill?: UnlockableSkillId;
+  nextStageId: string | null;
+  isFinalEnding?: boolean;
+}
+
+export interface EnemyBarOverlay {
+  id: string;
+  x: number;
+  y: number;
+  hpRatio: number;
+  staggerRatio?: number;
+  shieldRatio?: number;
+  stunned?: boolean;
+  charging?: boolean;
+  isElite?: boolean;
+  label?: string;
 }
 
 export interface WeaponDef {
@@ -188,6 +311,9 @@ export interface SaveData {
   workshopCleared: boolean;
   devUnlockAll: boolean;
   muted: boolean;
+  unlockedStage: string;
+  stageStars: Record<string, number>;
+  unlockedSkills: UnlockableSkillId[];
 }
 
 export interface ProjectedLabel {
@@ -211,6 +337,12 @@ export interface BossHudInfo {
   phase: number;
   maxPhase: number;
   isSoothingMode?: boolean;
+  stagger?: number;
+  maxStagger?: number;
+  stunned?: boolean;
+  charging?: boolean;
+  invincible?: boolean;
+  iceArmor?: boolean;
 }
 
 export interface DialogueSession {
@@ -274,6 +406,11 @@ export interface HudSnapshot {
   skill1Highlight: boolean;
   comboStep: number;
   dashCooldownRatio: number;
+  dashCharges: number;
+  maxDashCharges: number;
+  chargeRatio: number;
+  coldMeter: number; // 0..100 for Ch5 snow peak
+  isChilled: boolean;
   skill1CooldownRatio: number;
   skill2CooldownRatio: number;
   boss: BossHudInfo | null;
@@ -297,5 +434,11 @@ export interface HudSnapshot {
   canSwitchChapters: boolean;
   unlockedChapters: ChapterId[];
   projectedLabels: ProjectedLabel[];
+  enemyBars: EnemyBarOverlay[];
   hasSaveData: boolean;
+  unlockedStage: string;
+  stageStars: Record<string, number>;
+  unlockedSkills: UnlockableSkillId[];
+  activeStage: ActiveStageHudState | null;
+  stageClearSummary: StageClearSummary | null;
 }

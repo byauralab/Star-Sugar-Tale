@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEngine } from './audio';
-import { buildChapterMap, BuiltChapterMap, rebuildPlazaDecorGroup } from './maps';
+import { buildChapterMap, buildStageArenaMap, BuiltChapterMap, rebuildPlazaDecorGroup } from './maps';
 import { createMaterialLibrary, MaterialLibrary } from './materials';
 import {
   createBounceMushroom,
@@ -14,6 +14,13 @@ import {
   createResonanceCrystal,
   PlayerRig,
 } from './models';
+import {
+  getChapterThemeMeta,
+  getNextStageId,
+  getStageConfig,
+  isStageUnlocked,
+  SKILL_META,
+} from './stagesConfig';
 import {
   BADGES,
   BLESSINGS,
@@ -33,6 +40,7 @@ import {
   WEAPONS,
 } from './storyData';
 import {
+  ActiveStageHudState,
   BadgeId,
   BlessingId,
   BossHudInfo,
@@ -40,6 +48,7 @@ import {
   ChromaticBossVariant,
   DialogueLine,
   EmoteType,
+  EnemyBarOverlay,
   EnemyType,
   FigurineId,
   GachaResult,
@@ -53,8 +62,11 @@ import {
   ProjectedLabel,
   QuestNodeId,
   SaveData,
+  StageClearSummary,
+  StageConfig,
   TowerHudState,
   TrailId,
+  UnlockableSkillId,
   WeaponId,
   WeaponSkinId,
   WorkshopHudState,
@@ -66,6 +78,8 @@ const SAVE_KEY = 'star_sugar_tale_save_v1';
 const _v3 = new THREE.Vector3();
 const _v3b = new THREE.Vector3();
 const _proj = new THREE.Vector3();
+const _tmpCol = new THREE.Color();
+
 const _isoForward = new THREE.Vector3(-1, 0, -1).normalize();
 const _isoRight = new THREE.Vector3(1, 0, -1).normalize();
 
@@ -92,9 +106,75 @@ interface EnemyEntity {
   maxPhase: number;
   telegraphMesh: THREE.Mesh;
   isBoss: boolean;
+  isElite?: boolean;
+  stagger: number;
+  maxStagger: number;
+  stunTimer: number;
+  isChargingUlt: boolean;
+  shieldHp: number;
+  maxShieldHp: number;
+  invincible: boolean;
+  shellChargeCount: number;
+  iceArmor: boolean;
+  warmNearTimer: number;
+  subTimer: number;
+  comboCount: number;
+  dashTarget?: THREE.Vector3;
   zoneTag?: string;
   variant?: ChromaticBossVariant;
   chromaticRingCooldown?: number;
+}
+
+interface SlowPuddleEntity {
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  radius: number;
+  life: number;
+}
+
+interface RollingSnowballEntity {
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  dir: THREE.Vector3;
+  speed: number;
+  radius: number;
+  maxRadius: number;
+  life: number;
+  damage: number;
+  hitPlayer: boolean;
+}
+
+interface StarRainZoneEntity {
+  ringMesh: THREE.Mesh;
+  starMesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  radius: number;
+  timer: number;
+  maxTimer: number;
+  damage: number;
+  exploded: boolean;
+}
+
+interface PhantomSlashEntity {
+  mesh: THREE.Group;
+  warnMesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  dir: THREE.Vector3;
+  timer: number;
+  slashed: boolean;
+  damage: number;
+}
+
+interface ActiveStageRuntime {
+  config: StageConfig;
+  waveIndex: number;
+  elapsed: number;
+  tidePhase: number;
+  tideHigh: boolean;
+  auroraMode: 'none' | 'ice' | 'wind';
+  auroraSwitchTimer: number;
+  windDir: THREE.Vector3;
+  completed: boolean;
 }
 
 interface ProjectileEntity {
@@ -109,6 +189,7 @@ interface ProjectileEntity {
   dodged?: boolean;
   piercing?: boolean;
   hitIds?: Set<string>;
+  homing?: boolean;
 }
 
 interface StarMineEntity {
@@ -232,18 +313,34 @@ export class GameEngine {
     peakY: number;
   } = { active: false, t: 0, duration: 1.05, start: new THREE.Vector3(), end: new THREE.Vector3(), peakY: 6.5 };
 
-  // Combo & Skills
+  // Combo & Skills (+ Ch4 Charged Heavy & Ch6 Double Dash)
   private comboStep = 0;
   private comboWindowTimer = 0;
   private attackAnimTimer = 0;
   private attackCooldown = 0;
+  private attackKeyHeld = false;
+  private attackHoldTime = 0;
+  private chargeAuraMesh!: THREE.Mesh;
   private dashTimer = 0;
   private dashCooldown = 0;
+  private dashCharges = 1;
+  private dashRechargeTimer = 0;
   private dashDir = new THREE.Vector3(0, 0, 1);
   private skill1Timer = 0;
   private skill1Cooldown = 0;
   private skill2Cooldown = 0;
   private skill1HitTick = 0;
+
+  // Ch4–7 21-Stage Campaign Runtime State
+  private stageRuntime: ActiveStageRuntime | null = null;
+  private stageClearSummary: StageClearSummary | null = null;
+  private slowPuddles: SlowPuddleEntity[] = [];
+  private rollingSnowballs: RollingSnowballEntity[] = [];
+  private starRainZones: StarRainZoneEntity[] = [];
+  private phantomSlashes: PhantomSlashEntity[] = [];
+  private iceVel = new THREE.Vector3();
+  private coldMeter = 0;
+  private isChilled = false;
 
   // Juice timers
   private hitstopTimer = 0;
@@ -356,63 +453,52 @@ export class GameEngine {
       }
     })();
 
-    // 2. Renderer setup
+    // 2. Renderer setup (clean native MSAA, bright pastel exposure, zero dirty ground shadow maps)
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.shadowMap.enabled = false;
+    const initW = container.clientWidth || window.innerWidth;
+    const initH = container.clientHeight || window.innerHeight;
+    this.renderer.setSize(initW, initH);
 
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    // 3. Scene & Studio RoomEnvironment (soft calibrated reflection for brass/glass)
+    // 3. Scene & Studio RoomEnvironment (clean soft specular sheen without dark crevices)
     this.scene = new THREE.Scene();
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.55;
+    this.scene.environmentIntensity = 0.52;
     pmrem.dispose();
 
     // 4. Camera (Isometric 45 deg perspective diorama)
-    const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
+    const aspect = initW / initH;
     this.camera = new THREE.PerspectiveCamera(40, aspect, 0.5, 220);
 
-    // 5. Warm Golden-Hour Sunlight + Cozy Meadow GI Bounce Rig
-    this.hemiLight = new THREE.HemisphereLight(0xfff4d6, 0x739e52, 0.92);
+    // 5. Clean Soft Pastel Daylight Rig (zero cast ground shadows, zero harsh dark shadow boundaries)
+    this.hemiLight = new THREE.HemisphereLight(0xdaf3ff, 0x95b386, 1.15);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffe1a8, 1.85);
-    this.keyLight.position.set(18, 22, 11);
-    this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.width = 2048;
-    this.keyLight.shadow.mapSize.height = 2048;
-    this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 76;
-    const d = 22;
-    this.keyLight.shadow.camera.left = -d;
-    this.keyLight.shadow.camera.right = d;
-    this.keyLight.shadow.camera.top = d;
-    this.keyLight.shadow.camera.bottom = -d;
-    this.keyLight.shadow.bias = -0.0004;
-    this.keyLight.shadow.normalBias = 0.025;
-    this.keyLight.shadow.radius = 3.2;
+    this.keyLight = new THREE.DirectionalLight(0xfff4de, 1.78);
+    this.keyLight.position.set(18, 22, -10);
+    this.keyLight.castShadow = false;
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0xffd6b0, 0.52);
-    this.rimLight.position.set(-15, 11, -14);
+    this.rimLight = new THREE.DirectionalLight(0xffebd0, 0.62);
+    this.rimLight.position.set(-16, 12, 14);
     this.scene.add(this.rimLight);
 
     // 6. Materials, Maps & Player Rig
-    this.mats = createMaterialLibrary(this.renderer.capabilities.getMaxAnisotropy());
+    this.mats = createMaterialLibrary(this.renderer.capabilities.getMaxAnisotropy(), this.isSoftwareGl);
     this.mapGroup = new THREE.Group();
     this.dynamicGroup = new THREE.Group();
     this.scene.add(this.mapGroup);
@@ -421,7 +507,7 @@ export class GameEngine {
     this.playerRig = createPlayerRig(this.mats);
     this.scene.add(this.playerRig.root);
 
-    // Soft golden level-up light pillar
+    // Soft golden level-up light pillar (hidden unless actively leveling up)
     this.levelPillarMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(1.6, 1.6, 14, 24, 1, true),
       new THREE.MeshBasicMaterial({
@@ -433,7 +519,22 @@ export class GameEngine {
       })
     );
     this.levelPillarMesh.position.y = 7;
+    this.levelPillarMesh.visible = false;
     this.scene.add(this.levelPillarMesh);
+
+    // Golden charge aura ring for Ch4 Charged Heavy (蓄力重击)
+    this.chargeAuraMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(1.15, 0.1, 10, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd75e,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      })
+    );
+    this.chargeAuraMesh.rotation.x = Math.PI / 2;
+    this.chargeAuraMesh.position.y = 0.35;
+    this.playerRig.root.add(this.chargeAuraMesh);
 
     this.initParticlePool();
     this.initFireflies();
@@ -503,6 +604,9 @@ export class GameEngine {
       workshopCleared: false,
       devUnlockAll: false,
       muted: false,
+      unlockedStage: '1-1',
+      stageStars: {},
+      unlockedSkills: [],
     };
   }
 
@@ -520,6 +624,11 @@ export class GameEngine {
             ...fresh.plazaDecor,
             ...(parsed.plazaDecor ?? {}),
           },
+          stageStars: {
+            ...(parsed.stageStars ?? {}),
+          },
+          unlockedSkills: Array.isArray(parsed.unlockedSkills) ? [...parsed.unlockedSkills] : [],
+          unlockedStage: parsed.unlockedStage ?? '1-1',
         };
       }
     } catch {
@@ -719,6 +828,30 @@ export class GameEngine {
     else if (action === 'interact') this.tryInteract();
   }
 
+  public setAttackHolding(holding: boolean) {
+    this.sound.unlock();
+    if (this.screen !== 'playing' || this.activeDialogue) {
+      this.attackKeyHeld = false;
+      this.attackHoldTime = 0;
+      return;
+    }
+    if (holding) {
+      if (!this.attackKeyHeld) {
+        this.attackKeyHeld = true;
+        this.attackHoldTime = 0;
+      }
+    } else if (this.attackKeyHeld) {
+      const held = this.attackHoldTime;
+      this.attackKeyHeld = false;
+      this.attackHoldTime = 0;
+      if (this.save.unlockedSkills.includes('charged_heavy') && held >= 0.45) {
+        this.performChargedHeavy();
+      } else {
+        this.bufferedAttack = 0.16;
+      }
+    }
+  }
+
   public advanceDialogue() {
     if (!this.activeDialogue) return;
     this.sound.playDialogueBlip(720);
@@ -880,21 +1013,26 @@ export class GameEngine {
     this.playerRig.root.position.copy(this.playerPos);
     this.cameraTarget.copy(this.playerPos);
 
-    // Randomize per-floor macaron color palette & lighting tone!
+    // Rich high-contrast macaron diorama palettes per floor (zero milky foreground washout!)
     const themes = [
-      { name: '焦糖暖阳', sky: 0xf6ebd2, key: 0xffd794, hemi: 0xfff0cc, rim: 0xffb38a },
-      { name: '薄荷晨雾', sky: 0xd6f2ea, key: 0xe2f7e8, hemi: 0xd8faf0, rim: 0x8ef0d4 },
-      { name: '莓果暮光', sky: 0xf4dce8, key: 0xffc4dc, hemi: 0xffe0ee, rim: 0xd4a6ff },
-      { name: '极光星海', sky: 0x3b356e, key: 0xaad8ff, hemi: 0xc8b8ff, rim: 0x8ef2dc },
-      { name: '奶油桃红', sky: 0xfce6dc, key: 0xffd1ba, hemi: 0xfff2e8, rim: 0xffa6c4 },
+      { name: '焦糖暖阳', sky: 0x96d4c8, key: 0xfff0d4, hemi: 0xcceeff, ground: 0x5a7a52, rim: 0xffd09c, dark: false },
+      { name: '薄荷晨雾', sky: 0x79b8a8, key: 0xffe8c2, hemi: 0xb8f0e4, ground: 0x2f5448, rim: 0x8ef0d4, dark: false },
+      { name: '莓果暮光', sky: 0x72598c, key: 0xffd2e2, hemi: 0xd8c6ff, ground: 0x4b3860, rim: 0xffb3d6, dark: true },
+      { name: '极光星海', sky: 0x322b5e, key: 0xbcdfff, hemi: 0xc8b8ff, ground: 0x3b346b, rim: 0x8ef2dc, dark: true },
+      { name: '奶油桃红', sky: 0xa2cce0, key: 0xffe2c6, hemi: 0xd8f0ff, ground: 0x7c6858, rim: 0xffa6c4, dark: false },
     ];
     const theme = themes[(floor * 3 + Math.floor(floor / 5)) % themes.length];
     this.towerState.themeName = theme.name;
     this.scene.background = new THREE.Color(theme.sky);
-    this.scene.fog = new THREE.Fog(theme.sky, 58, 165);
+    this.scene.fog = theme.dark ? new THREE.FogExp2(theme.sky, 0.0065) : null;
     this.keyLight.color.setHex(theme.key);
+    this.keyLight.intensity = theme.dark ? 1.75 : 2.15;
     this.hemiLight.color.setHex(theme.hemi);
+    this.hemiLight.groundColor.setHex(theme.ground);
+    this.hemiLight.intensity = 0.92;
     this.rimLight.color.setHex(theme.rim);
+    this.rimLight.intensity = 0.48;
+    this.scene.environmentIntensity = 0.42;
 
     const centerX = arenaChapter === 'forest' ? 18 : 0;
     const centerZ = arenaChapter === 'forest' ? -10 : arenaChapter === 'clocktower' ? -1 : 0;
@@ -1200,6 +1338,10 @@ export class GameEngine {
     this.sound.unlock();
     this.save.devUnlockAll = true;
     this.save.workshopUnlocked = true;
+    this.save.unlockedStage = '7-3';
+    if (!this.save.unlockedSkills.includes('charged_heavy')) this.save.unlockedSkills.push('charged_heavy');
+    if (!this.save.unlockedSkills.includes('double_dash')) this.save.unlockedSkills.push('double_dash');
+    this.dashCharges = 2;
     if (this.save.equippedWeapon === 'none') {
       if (!this.save.unlockedWeapons.includes('spoon')) this.save.unlockedWeapons.push('spoon');
       this.save.equippedWeapon = 'spoon';
@@ -1214,14 +1356,41 @@ export class GameEngine {
     this.syncEquipmentVisuals();
     this.updateMeadowPortalWalls();
     this.sound.playLevelUp();
-    this.showBanner('开发者测试模式已开启！', '已解锁梦境塔、星糖工坊并补给星糖与星尘结晶', '#ffd452', 3.6);
+    this.showBanner('开发者测试模式已开启！', '已解锁全 21 关、蓄力重击/二段冲刺、梦境塔与星糖工坊', '#ffd452', 3.6);
     this.persistSave();
     this.emitHud();
   }
 
-  // ==================== CHAPTER LOADING & ENTITY SPAWNING ====================
+  // ==================== STRICT GPU MEMORY CLEANUP & 21-STAGE CAMPAIGN ====================
+
+  /**
+   * Traverses a temporary scene subtree and disposes all geometries and non-shared materials
+   * (preserving globally cached MaterialLibrary materials & shared procedural CanvasTextures).
+   */
+  private disposeObjectTree(root: THREE.Object3D) {
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Points || obj instanceof THREE.Line) {
+        if (obj.geometry) {
+          obj.geometry.dispose();
+        }
+        const mat = obj.material;
+        if (Array.isArray(mat)) {
+          mat.forEach((m) => {
+            if (m && !this.mats.isSharedMaterial(m)) m.dispose();
+          });
+        } else if (mat && !this.mats.isSharedMaterial(mat)) {
+          mat.dispose();
+        }
+      } else if (obj instanceof THREE.Sprite) {
+        if (obj.material && !this.mats.isSharedMaterial(obj.material)) {
+          obj.material.dispose();
+        }
+      }
+    });
+  }
 
   private clearDynamicEntities() {
+    this.disposeObjectTree(this.dynamicGroup);
     this.dynamicGroup.clear();
     this.npcs = [];
     this.enemies = [];
@@ -1233,6 +1402,10 @@ export class GameEngine {
     this.floatingTexts = [];
     this.starMines = [];
     this.delayedSlams = [];
+    this.slowPuddles = [];
+    this.rollingSnowballs = [];
+    this.starRainZones = [];
+    this.phantomSlashes = [];
     this.meadowWaveSpawned = false;
     this.slopeWaveSpawned = false;
     this.jellyBossTriggered = false;
@@ -1241,56 +1414,320 @@ export class GameEngine {
     this.blacksmithFightCleared = false;
   }
 
-  private loadChapter(chapter: ChapterId, showChapterBanner: boolean) {
+  public clearCurrentStage() {
     this.clearDynamicEntities();
+    this.disposeObjectTree(this.mapGroup);
     this.mapGroup.clear();
+    this.stageRuntime = null;
+    this.stageClearSummary = null;
+    this.coldMeter = 0;
+    this.isChilled = false;
+    this.iceVel.set(0, 0, 0);
+    this.attackKeyHeld = false;
+    this.attackHoldTime = 0;
+  }
+
+  public loadStage(stageId: string) {
+    const cfg = getStageConfig(stageId);
+    if (!cfg) return;
+    this.sound.unlock();
+    this.screen = 'playing';
+    this.endlessActive = false;
+    this.towerState.active = false;
+    this.towerState.pendingBlessingChoices = [];
+    this.towerState.restShopOpen = false;
+    this.workshopState = { active: false, bossRushStage: 0, celebrationActive: false };
+
+    // Ensure player holds at least the Wooden Spoon so combat always works immediately
+    if (this.save.equippedWeapon === 'none') {
+      if (!this.save.unlockedWeapons.includes('spoon')) this.save.unlockedWeapons.push('spoon');
+      this.save.equippedWeapon = 'spoon';
+      this.syncEquipmentVisuals();
+    }
+
+    // Strict VRAM cleanup of previous map & dynamic entities
+    this.clearCurrentStage();
+
+    // Apply Chapter Theme Lighting, Sky & Fog (zero milky foreground fog on daylight themes!)
+    const themeMeta = getChapterThemeMeta(cfg.theme);
+    if (cfg.theme === 'rainbow_sanctuary') {
+      this.scene.background = this.mats.auroraSkyTex;
+      this.scene.fog = new THREE.FogExp2(themeMeta.fogColor, 0.0065);
+    } else if (cfg.theme === 'clocktower') {
+      this.scene.background = this.mats.twilightSkyTex;
+      this.scene.fog = new THREE.FogExp2(themeMeta.fogColor, 0.0065);
+    } else if (cfg.theme === 'cocoa_crypt') {
+      this.scene.background = new THREE.Color(themeMeta.skyColor);
+      this.scene.fog = new THREE.FogExp2(themeMeta.fogColor, 0.007);
+    } else if (cfg.theme === 'forest') {
+      this.scene.background = new THREE.Color(themeMeta.skyColor);
+      this.scene.fog = new THREE.Fog(themeMeta.fogColor, 54, 150);
+    } else {
+      // Crisp sunlit miniature craft clarity for meadow, caramel_bay, and snow_peak
+      this.scene.background = new THREE.Color(themeMeta.skyColor);
+      this.scene.fog = null;
+    }
+    this.keyLight.color.setHex(themeMeta.keyColor);
+    this.keyLight.intensity = themeMeta.keyIntensity;
+    this.hemiLight.color.setHex(themeMeta.hemiSky);
+    this.hemiLight.groundColor.setHex(themeMeta.hemiGround);
+    this.hemiLight.intensity = 0.92;
+    this.rimLight.color.setHex(themeMeta.rimColor);
+    this.rimLight.intensity = 0.45;
+    this.scene.environmentIntensity = 0.42;
+
+    this.currentMap = buildStageArenaMap(cfg, this.mats);
+    this.mapGroup.add(this.currentMap.root);
+
+    // Restore full HP & Dash Charges on stage entry
+    const stats = this.getPlayerStats();
+    this.save.hp = stats.maxHp;
+    this.dashCharges = this.save.unlockedSkills.includes('double_dash') ? 2 : 1;
+    this.dashRechargeTimer = 0;
+
+    this.playerPos.copy(this.currentMap.spawnPos);
+    this.playerVel.set(0, 0, 0);
+    this.playerFacing = Math.PI;
+    this.playerRig.root.position.copy(this.playerPos);
+    this.cameraTarget.copy(this.playerPos);
+
+    this.stageRuntime = {
+      config: cfg,
+      waveIndex: 0,
+      elapsed: 0,
+      tidePhase: 0,
+      tideHigh: false,
+      auroraMode: cfg.mechanics.includes('aurora_shift') ? 'ice' : 'none',
+      auroraSwitchTimer: 8.5,
+      windDir: new THREE.Vector3(1, 0, 0),
+      completed: false,
+    };
+
+    // Spawn 3 Resonance Crystals for Whale (3-3) & Owl (7-3) Bosses!
+    if (cfg.bossId === 'boss_whale' || cfg.bossId === 'boss_owl') {
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 - Math.PI / 2;
+        const cx = Math.cos(a) * 9.6;
+        const cz = Math.sin(a) * 9.6;
+        const mesh = createResonanceCrystal(this.mats, i);
+        mesh.position.set(cx, 0.1, cz);
+        this.dynamicGroup.add(mesh);
+        this.crystals.push({
+          id: `stage_crystal_${i}`,
+          mesh,
+          pos: new THREE.Vector3(cx, 0.1, cz),
+          cooldown: 0,
+          hitFlash: 0,
+        });
+      }
+    }
+
+    this.sound.setChapter(cfg.theme === 'forest' ? 'forest' : cfg.theme === 'clocktower' ? 'clocktower' : 'meadow');
+    this.sound.setMusicState(cfg.stageType === 'boss' ? 'boss' : 'lullaby', Math.min(3, cfg.chapter));
+
+    const beginCombat = () => {
+      this.spawnStageWaveOrBoss();
+      this.showBanner(`第 ${cfg.chapter} 章 · ${cfg.id} ${cfg.title}`, themeMeta.subtitle, themeMeta.accentColor, 3.2);
+    };
+
+    if (cfg.storyDialog.intro.length > 0) {
+      this.startDialogue(cfg.storyDialog.intro, beginCombat);
+    } else {
+      beginCombat();
+    }
+    this.emitHud();
+  }
+
+  private spawnStageWaveOrBoss() {
+    if (!this.stageRuntime) return;
+    const cfg = this.stageRuntime.config;
+    const wIdx = this.stageRuntime.waveIndex;
+
+    if (wIdx < cfg.waves.length) {
+      const wave = cfg.waves[wIdx];
+      let spawnIndex = 0;
+      const total = wave.enemies.reduce((acc, g) => acc + g.count, 0);
+      for (const group of wave.enemies) {
+        for (let k = 0; k < group.count; k++) {
+          const a = (spawnIndex / Math.max(1, total)) * Math.PI * 2 - Math.PI / 2;
+          const r = 6.2 + (spawnIndex % 2) * 2.4;
+          const e = this.spawnEnemy(
+            group.type,
+            Math.cos(a) * r,
+            Math.sin(a) * r - 1.2,
+            `stage_${cfg.id}`,
+            undefined,
+            cfg.statScale ?? 1,
+            group.elite ?? false
+          );
+          if (cfg.chapter >= 4 && (group.elite || group.type === 'biscuit_shield')) {
+            e.isElite = true;
+            e.maxStagger = 100;
+            e.stagger = 100;
+          }
+          spawnIndex++;
+        }
+      }
+      if (wIdx > 0) {
+        this.showBanner(`第 ${wIdx + 1} / ${cfg.waves.length} 波敌人来袭！`, undefined, '#ffd166', 2.2);
+      }
+    } else if (cfg.bossId) {
+      const bossScale = 1 + (cfg.chapter - 1) * 0.16;
+      const boss = this.spawnEnemy(cfg.bossId, 0, -4.6, `stage_boss_${cfg.id}`, undefined, bossScale, true);
+      if (cfg.chapter >= 4) {
+        boss.maxStagger = cfg.bossId === 'boss_owl' ? 220 : 170;
+        boss.stagger = boss.maxStagger;
+      }
+      if (cfg.bossId === 'boss_penguin') {
+        boss.iceArmor = true;
+      }
+      this.sound.setMusicState('boss', 3);
+      this.cameraFocusOverride = { pos: boss.pos.clone().add(new THREE.Vector3(0, 1.5, 0)), timer: 2.0, zoom: 1.22 };
+    }
+    this.emitHud();
+  }
+
+  private completeActiveStage() {
+    if (!this.stageRuntime || this.stageRuntime.completed) return;
+    this.stageRuntime.completed = true;
+    const cfg = this.stageRuntime.config;
+    const stats = this.getPlayerStats();
+    const hpRatio = this.save.hp / Math.max(1, stats.maxHp);
+    const hpAbove50 = hpRatio >= 0.5;
+    const withinTime = this.stageRuntime.elapsed <= cfg.starConditions.maxSeconds;
+    const stars = 1 + (hpAbove50 ? 1 : 0) + (withinTime ? 1 : 0);
+
+    const prevStars = this.save.stageStars[cfg.id] ?? 0;
+    this.save.stageStars[cfg.id] = Math.max(prevStars, stars);
+
+    const nextId = getNextStageId(cfg.id);
+    if (nextId && !isStageUnlocked(nextId, this.save.unlockedStage, false)) {
+      this.save.unlockedStage = nextId;
+    }
+
+    // Rewards
+    const starSugarEarned = cfg.rewards.starSugar;
+    const crystalsEarned = cfg.rewards.stardustCrystals;
+    this.save.starSugar += starSugarEarned;
+    this.save.stardustCrystals += crystalsEarned;
+
+    let unlockedSkill: UnlockableSkillId | undefined;
+    if (cfg.rewards.unlockSkill && !this.save.unlockedSkills.includes(cfg.rewards.unlockSkill)) {
+      this.save.unlockedSkills.push(cfg.rewards.unlockSkill);
+      unlockedSkill = cfg.rewards.unlockSkill;
+      if (unlockedSkill === 'double_dash') {
+        this.dashCharges = 2;
+      }
+    }
+
+    // Stage 7-3 True Finale: Play full celebration lullaby & unlock Endless Dream Tower!
+    let unlockedTower = false;
+    if (cfg.id === '7-3') {
+      if (this.save.gearShardsInstalled < 3) {
+        this.save.gearShardsInstalled = 3;
+        unlockedTower = true;
+      }
+      this.save.questNode = 'ENDLESS';
+      this.sound.setMusicState('celebration', 3);
+    } else {
+      this.sound.playGearChime();
+    }
+
+    this.spawnParticles(this.playerPos, 32, 0xffe26a, 6.5, 1.35);
+    this.persistSave();
+
+    const showResultCard = () => {
+      this.stageClearSummary = {
+        stageId: cfg.id,
+        title: cfg.title,
+        stars,
+        condClear: true,
+        condHp: hpAbove50,
+        condTime: withinTime,
+        elapsedSeconds: Math.round(this.stageRuntime?.elapsed ?? 0),
+        maxSeconds: cfg.starConditions.maxSeconds,
+        hpRatio,
+        rewardSugar: starSugarEarned,
+        rewardCrystals: crystalsEarned,
+        unlockedSkill,
+        nextStageId: nextId,
+        isFinalEnding: cfg.id === '7-3' || unlockedTower,
+      };
+      if (unlockedSkill) {
+        const sm = SKILL_META[unlockedSkill];
+        this.showBanner(`解锁新能力：${sm.name}！`, sm.desc, sm.color, 4.2);
+      }
+      this.emitHud();
+    };
+
+    if (cfg.storyDialog.outro.length > 0) {
+      this.startDialogue(cfg.storyDialog.outro, showResultCard);
+    } else {
+      showResultCard();
+    }
+  }
+
+  public exitStageToPlaza() {
+    this.stageClearSummary = null;
+    this.travelToChapter('meadow');
+  }
+
+  public dismissStageClear() {
+    this.stageClearSummary = null;
+    this.emitHud();
+  }
+
+  private loadChapter(chapter: ChapterId, showChapterBanner: boolean) {
+    this.clearCurrentStage();
 
     const info = CHAPTER_INFO[chapter];
     // Per-chapter diorama lighting, sky backdrop, and atmospheric fog
     if (chapter === 'meadow') {
-      this.scene.background = new THREE.Color(info.skyColor);
-      this.scene.fog = new THREE.Fog(info.fogColor, 72, 185);
-      this.keyLight.color.setHex(0xffe1a8);
-      this.keyLight.intensity = 1.85;
-      this.hemiLight.color.setHex(0xfff4d6);
-      this.hemiLight.groundColor.setHex(0x739e52);
-      this.hemiLight.intensity = 0.92;
-      this.rimLight.color.setHex(0xffd6b0);
-      this.rimLight.intensity = 0.52;
-      this.scene.environmentIntensity = 0.55;
+      // Clean, luminous pastel afternoon daylight — zero ground shadows & zero muddy dark crevices
+      this.scene.background = new THREE.Color(0x96d4c8);
+      this.scene.fog = null;
+      this.keyLight.color.setHex(0xfff4de);
+      this.keyLight.intensity = 1.78;
+      this.hemiLight.color.setHex(0xdaf3ff);
+      this.hemiLight.groundColor.setHex(0x95b386);
+      this.hemiLight.intensity = 1.15;
+      this.rimLight.color.setHex(0xffebd0);
+      this.rimLight.intensity = 0.62;
+      this.scene.environmentIntensity = 0.52;
     } else if (chapter === 'forest') {
-      this.scene.background = new THREE.Color(0xd9f0ea);
-      this.scene.fog = new THREE.FogExp2(0xd9f0ea, 0.018);
-      this.keyLight.color.setHex(0xf2f0d4);
-      this.keyLight.intensity = 1.32;
-      this.hemiLight.color.setHex(0xdaf7ef);
-      this.hemiLight.groundColor.setHex(0x4b7868);
-      this.hemiLight.intensity = 0.88;
-      this.rimLight.color.setHex(0xa8e0d2);
-      this.rimLight.intensity = 0.45;
-      this.scene.environmentIntensity = 0.48;
+      // Deep mint twilight canopy with warm golden sun shafts & crisp distant mist (zero milky white fog!)
+      this.scene.background = new THREE.Color(0x79b8a8);
+      this.scene.fog = new THREE.Fog(0x6ba898, 54, 148);
+      this.keyLight.color.setHex(0xffe8c2);
+      this.keyLight.intensity = 1.85;
+      this.hemiLight.color.setHex(0xb8f0e4);
+      this.hemiLight.groundColor.setHex(0x2f5448);
+      this.hemiLight.intensity = 0.9;
+      this.rimLight.color.setHex(0xffc88a);
+      this.rimLight.intensity = 0.46;
+      this.scene.environmentIntensity = 0.42;
     } else if (chapter === 'workshop') {
       this.scene.background = new THREE.Color(info.skyColor);
-      this.scene.fog = new THREE.FogExp2(info.fogColor, 0.015);
+      this.scene.fog = new THREE.FogExp2(info.fogColor, 0.01);
       this.keyLight.color.setHex(0xffd996);
-      this.keyLight.intensity = 1.65;
+      this.keyLight.intensity = 1.9;
       this.hemiLight.color.setHex(0xffecd0);
-      this.hemiLight.groundColor.setHex(0x63442e);
+      this.hemiLight.groundColor.setHex(0x523622);
       this.hemiLight.intensity = 0.85;
       this.rimLight.color.setHex(0xffa8d0);
-      this.rimLight.intensity = 0.55;
-      this.scene.environmentIntensity = 0.52;
+      this.rimLight.intensity = 0.52;
+      this.scene.environmentIntensity = 0.46;
     } else {
       // Chapter 3: Twilight lavender-to-starry-blue sky + moonlit blue-violet key + warm gold center
       this.scene.background = this.mats.twilightSkyTex;
-      this.scene.fog = new THREE.FogExp2(0x3a2e63, 0.008);
-      this.keyLight.color.setHex(0xb8c6ff);
-      this.keyLight.intensity = 1.35;
+      this.scene.fog = new THREE.FogExp2(0x322659, 0.0065);
+      this.keyLight.color.setHex(0xc6d4ff);
+      this.keyLight.intensity = 1.65;
       this.hemiLight.color.setHex(0xb8c6ff);
-      this.hemiLight.groundColor.setHex(0x4e3c72);
-      this.hemiLight.intensity = 0.78;
+      this.hemiLight.groundColor.setHex(0x423066);
+      this.hemiLight.intensity = 0.82;
       this.rimLight.color.setHex(0xffd27d);
-      this.rimLight.intensity = 0.58;
+      this.rimLight.intensity = 0.55;
       this.scene.environmentIntensity = 0.42;
     }
 
@@ -1426,11 +1863,15 @@ export class GameEngine {
     z: number,
     zoneTag?: string,
     variant?: ChromaticBossVariant,
-    statScale = 1
+    statScale = 1,
+    isElite = false
   ): EnemyEntity {
     const mesh = createEnemyModel(type, this.mats, variant);
     const y = this.currentMap.groundHeightAt(x, z) + 0.08;
     mesh.position.set(x, y, z);
+    if (isElite && !type.startsWith('boss_')) {
+      mesh.scale.setScalar(1.22);
+    }
     this.dynamicGroup.add(mesh);
 
     // Discover in Bestiary
@@ -1441,7 +1882,7 @@ export class GameEngine {
     const telegraphMesh = new THREE.Mesh(
       new THREE.RingGeometry(0.4, 2.2, 24),
       new THREE.MeshBasicMaterial({
-        color: variant ? CHROMATIC_BOSS_META[variant].bulletColor : type === 'boss_whale' ? 0xb59cff : 0xff7aa8,
+        color: variant ? CHROMATIC_BOSS_META[variant].bulletColor : type === 'boss_whale' || type === 'boss_owl' ? 0xb59cff : 0xff7aa8,
         transparent: true,
         opacity: 0,
         side: THREE.DoubleSide,
@@ -1457,12 +1898,19 @@ export class GameEngine {
       mushroom: { hp: 46, atk: 7, r: 0.78, exp: 32, sugar: 10, boss: false, phases: 1 },
       shellbug: { hp: 78, atk: 12, r: 0.82, exp: 42, sugar: 14, boss: false, phases: 1 },
       bat: { hp: 52, atk: 10, r: 0.65, exp: 38, sugar: 12, boss: false, phases: 1 },
+      marshmallow_priest: { hp: 72, atk: 10, r: 0.78, exp: 48, sugar: 16, boss: false, phases: 1 },
+      caramel_slime: { hp: 64, atk: 11, r: 0.8, exp: 44, sugar: 15, boss: false, phases: 1 },
+      biscuit_shield: { hp: 96, atk: 13, r: 0.88, exp: 54, sugar: 18, boss: false, phases: 1 },
       boss_jelly: { hp: 220, atk: 12, r: 1.75, exp: 120, sugar: 35, boss: true, phases: 1 },
       boss_bear: { hp: 390, atk: 16, r: 1.95, exp: 180, sugar: 50, boss: true, phases: 2 },
       boss_whale: { hp: 480, atk: 14, r: 2.3, exp: 240, sugar: 75, boss: true, phases: 3 },
+      boss_crab: { hp: 540, atk: 18, r: 2.15, exp: 260, sugar: 85, boss: true, phases: 3 },
+      boss_penguin: { hp: 620, atk: 19, r: 2.15, exp: 300, sugar: 95, boss: true, phases: 2 },
+      boss_knight: { hp: 680, atk: 21, r: 1.95, exp: 340, sugar: 110, boss: true, phases: 2 },
+      boss_owl: { hp: 820, atk: 20, r: 2.35, exp: 450, sugar: 160, boss: true, phases: 3 },
     };
     const c = cfg[type];
-    const waveScale = (this.endlessActive ? 1 + (this.endlessWave - 1) * 0.22 : 1) * statScale;
+    const waveScale = (this.endlessActive ? 1 + (this.endlessWave - 1) * 0.22 : 1) * statScale * (isElite && !c.boss ? 1.45 : 1);
 
     const e: EnemyEntity = {
       id: `en_${this.nextId++}`,
@@ -1473,7 +1921,7 @@ export class GameEngine {
       homePos: new THREE.Vector3(x, y, z),
       hp: Math.round(c.hp * waveScale),
       maxHp: Math.round(c.hp * waveScale),
-      radius: c.r,
+      radius: c.r * (isElite && !c.boss ? 1.15 : 1),
       atk: Math.round(c.atk * waveScale),
       expReward: c.exp,
       sugarReward: c.sugar,
@@ -1487,6 +1935,19 @@ export class GameEngine {
       maxPhase: c.phases,
       telegraphMesh,
       isBoss: c.boss,
+      isElite,
+      stagger: 0,
+      maxStagger: 0,
+      stunTimer: 0,
+      isChargingUlt: false,
+      shieldHp: 0,
+      maxShieldHp: 0,
+      invincible: false,
+      shellChargeCount: 0,
+      iceArmor: false,
+      warmNearTimer: 0,
+      subTimer: 2.2,
+      comboCount: 0,
       zoneTag,
       variant,
     };
@@ -1800,7 +2261,8 @@ export class GameEngine {
     } else {
       this.comboStep = 1;
     }
-    const hasteMult = 1 + 0.2 * this.getBlessingCount('dg_haste');
+    const chillMult = this.isChilled ? 0.72 : 1.0;
+    const hasteMult = (1 + 0.2 * this.getBlessingCount('dg_haste')) * chillMult;
     this.comboWindowTimer = 0.72;
     this.attackCooldown = (this.comboStep === 3 ? 0.42 : 0.24) / hasteMult;
     this.attackAnimTimer = (this.comboStep === 3 ? 0.34 : 0.22) / hasteMult;
@@ -1838,7 +2300,8 @@ export class GameEngine {
       this.spawnParticles(this.playerPos, 14, 0xffe26a, 5.5, 1.15);
     }
 
-    this.applyMeleeHit(range, dmg, isHeavy, false, false, critLabel);
+    const staggerDmg = isHeavy ? 38 : 10;
+    this.applyMeleeHit(range, dmg, isHeavy, false, false, critLabel, staggerDmg, false);
 
     // V1.2 Awakened Weapon 3rd-hit Signature Effects!
     if (isHeavy) {
@@ -1882,17 +2345,80 @@ export class GameEngine {
     }
   }
 
+  private performChargedHeavy() {
+    if (this.save.equippedWeapon === 'none') {
+      this.showBanner('先装备武器才能释放蓄力重击！', undefined, '#ffb86c', 2.2);
+      return;
+    }
+    const stats = this.getPlayerStats();
+    const chillMult = this.isChilled ? 0.72 : 1.0;
+    this.comboStep = 3;
+    this.comboWindowTimer = 0.4;
+    this.attackCooldown = 0.46 / chillMult;
+    this.attackAnimTimer = 0.38 / chillMult;
+
+    const lockPos = this.findSoftLockTarget(4.8);
+    if (lockPos) {
+      this.playerFacing = Math.atan2(lockPos.x - this.playerPos.x, lockPos.z - this.playerPos.z);
+    }
+
+    this.tryMovePlayer(Math.sin(this.playerFacing) * 0.75, Math.cos(this.playerFacing) * 0.75);
+    this.sound.playShockwave();
+    this.playerSquash = 0.52;
+    this.hitstopTimer = 0.06;
+    this.shakeStrength = Math.max(this.shakeStrength, 0.42);
+
+    const slashMat = this.playerRig.slashArc.material as THREE.MeshBasicMaterial;
+    slashMat.opacity = 0.95;
+    slashMat.color.setHex(0xffd24a);
+    this.playerRig.slashArc.scale.setScalar(1.75);
+    this.playerRig.slashArc.rotation.z = -this.playerFacing + Math.PI / 2;
+
+    this.spawnParticles(this.playerPos, 24, 0xffe066, 6.4, 1.3);
+    this.addFloatingText('蓄力重击!', this.playerPos, '#ffd24a', 'pickup', 1.25);
+
+    let dmg = Math.round(stats.atk * 2.45);
+    if (this.nextAttackGuaranteedCrit) {
+      this.nextAttackGuaranteedCrit = false;
+      dmg = Math.round(dmg * 1.65);
+    }
+
+    this.applyMeleeHit(stats.attackRange + 1.5, dmg, true, true, false, `破盾重击 ${dmg}`, 82, true);
+  }
+
   private applyMeleeHit(
     range: number,
     damage: number,
     heavy: boolean,
     is360: boolean,
     fromWhirlwind = false,
-    customLabel?: string
+    customLabel?: string,
+    staggerDmg = 12,
+    isChargedHeavy = false
   ) {
     let landedHit = false;
     const fwdX = Math.sin(this.playerFacing);
     const fwdZ = Math.cos(this.playerFacing);
+
+    // 0. Chapter 5 Fire Braziers: hitting a brazier relights it immediately!
+    const braziers = this.currentMap.stageMechanics?.braziers;
+    if (braziers && braziers.length > 0) {
+      for (const b of braziers) {
+        if (b.pos.distanceTo(this.playerPos) <= range + 1.15) {
+          const wasUnlit = !b.lit;
+          b.lit = true;
+          b.litTimer = 24;
+          if (b.flame) b.flame.visible = true;
+          if (b.light) b.light.intensity = 3.0;
+          landedHit = true;
+          this.sound.playPickup();
+          this.spawnParticles(b.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), 14, 0xff9b42, 4.8, 1.05);
+          if (wasUnlit) {
+            this.addFloatingText('点燃烤火盆！', b.pos, '#ffae42', 'pickup', 1.15);
+          }
+        }
+      }
+    }
 
     // 1. Dream Bubble Barriers (Q1_02)
     for (let i = this.barriers.length - 1; i >= 0; i--) {
@@ -1906,6 +2432,7 @@ export class GameEngine {
         this.spawnParticles(b.pos, 10, 0xffb6d9, 4.2, 0.95);
         this.addFloatingText(`${damage}`, b.pos, '#ff7aa8', 'damage');
         if (b.hp <= 0) {
+          this.disposeObjectTree(b.mesh);
           this.dynamicGroup.remove(b.mesh);
           this.barriers.splice(i, 1);
           this.spawnParticles(b.pos, 18, 0x9ee6ff, 5.5, 1.15);
@@ -1920,7 +2447,7 @@ export class GameEngine {
       }
     }
 
-    // 2. Resonance Crystals (Chapter 3 Cloud Whale Soothing!)
+    // 2. Resonance Crystals (Chapter 3 Cloud Whale & Chapter 7 Dream Owl!)
     for (const c of this.crystals) {
       if (c.cooldown > 0) continue;
       if (c.pos.distanceTo(this.playerPos) <= range + 1.0) {
@@ -1932,7 +2459,11 @@ export class GameEngine {
         this.addFloatingText('♪ 共鸣安抚！', c.pos, '#5ce1ff', 'pickup', 1.25);
         const whale = this.enemies.find((e) => e.type === 'boss_whale' && e.state !== 'soothed');
         if (whale) {
-          this.damageEnemy(whale, Math.round(whale.maxHp * 0.17), true, '♪ 共鸣 +安抚');
+          this.damageEnemy(whale, Math.round(whale.maxHp * 0.17), true, '♪ 共鸣 +安抚', 60, true);
+        }
+        const owl = this.enemies.find((e) => e.type === 'boss_owl' && e.state !== 'soothed');
+        if (owl) {
+          this.damageEnemy(owl, Math.round(owl.maxHp * 0.11), true, '♪ 极光共鸣破防', 75, true);
         }
       }
     }
@@ -1956,9 +2487,25 @@ export class GameEngine {
       }
 
       landedHit = true;
-      const finalDmg = e.state === 'guard' ? Math.max(3, Math.round(damage * 0.35)) : damage;
+      let finalDmg = e.state === 'guard' ? Math.max(3, Math.round(damage * 0.35)) : damage;
+      let hitStagger = staggerDmg;
+      let hitLabel = customLabel;
+
+      // Functional Mob: Biscuit Shield Guard blocks frontal non-charged hits!
+      if (e.type === 'biscuit_shield' && e.stunTimer <= 0 && !isChargedHeavy && dist > 0.2) {
+        const toPlayerDot = (Math.sin(e.facing) * (-dx) + Math.cos(e.facing) * (-dz)) / dist;
+        if (toPlayerDot > 0.18) {
+          finalDmg = Math.max(2, Math.round(damage * 0.25));
+          hitStagger = 6;
+          hitLabel = `正面格挡 ${finalDmg}`;
+        } else {
+          hitStagger = Math.round(staggerDmg * 1.65);
+          hitLabel = customLabel ?? `背袭 ${finalDmg}!`;
+        }
+      }
+
       const hitPos = e.pos.clone();
-      this.damageEnemy(e, finalDmg, heavy, customLabel);
+      this.damageEnemy(e, finalDmg, heavy, hitLabel, hitStagger, isChargedHeavy);
 
       // V1.1 旋风流祝福：跳跳星糖爆裂
       if (wwBlastStacks > 0) {
@@ -1967,7 +2514,7 @@ export class GameEngine {
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const other = this.enemies[j];
           if (other && other.state !== 'soothed' && other.pos.distanceTo(hitPos) <= 2.7 + other.radius) {
-            this.damageEnemy(other, blastDmg, false, `✦ ${blastDmg}`);
+            this.damageEnemy(other, blastDmg, false, `✦ ${blastDmg}`, 6, false);
           }
         }
       }
@@ -1987,12 +2534,92 @@ export class GameEngine {
     }
   }
 
-  private damageEnemy(e: EnemyEntity, dmg: number, heavy: boolean, customLabel?: string) {
+  private damageEnemy(
+    e: EnemyEntity,
+    dmg: number,
+    heavy: boolean,
+    customLabel?: string,
+    staggerDmg = 0,
+    isChargedHeavy = false
+  ) {
     if (!this.enemies.includes(e) || e.hp <= 0) return;
-    e.hp = Math.max(0, e.hp - dmg);
+
+    // Invincible state (e.g., 4-3 Waffle Cone Crab retreating into shell!)
+    if (e.invincible) {
+      this.sound.playHit(false, 'shellbug');
+      this.spawnParticles(e.pos, 6, 0xffe099, 3.2, 0.8);
+      this.addFloatingText('缩壳无敌！引诱撞击礁石', e.pos, '#ffd166', 'pickup', 1.0);
+      return;
+    }
+
+    let effDmg = dmg;
+    let label = customLabel;
+    let textColor = heavy ? '#ffbe2e' : '#ffffff';
+
+    // Chapter 5 Penguin Boss Ice Armor
+    if (e.iceArmor) {
+      if (isChargedHeavy) {
+        e.iceArmor = false;
+        const iceMesh = e.mesh.getObjectByName('iceArmor');
+        if (iceMesh) iceMesh.visible = false;
+        this.spawnParticles(e.pos, 24, 0x99e8ff, 6.0, 1.3);
+        this.sound.playBubblePop();
+        this.addFloatingText('蓄力粉碎冰甲！', e.pos, '#7ce8ff', 'pickup', 1.3);
+        staggerDmg += 65;
+      } else {
+        effDmg = Math.max(2, Math.round(effDmg * 0.55));
+        label = label ?? `冰甲 ${effDmg}`;
+        textColor = '#8ce8ff';
+      }
+    }
+
+    // Stunned vulnerability -> 2.0x damage!
+    if (e.stunTimer > 0) {
+      effDmg = Math.round(effDmg * 2.0);
+      label = `破防易伤 ${effDmg}!`;
+      textColor = '#ff7ab8';
+    }
+
+    // Marshmallow Priest Shield absorbs damage first
+    if (e.shieldHp > 0) {
+      const absorbed = Math.min(e.shieldHp, effDmg);
+      e.shieldHp -= absorbed;
+      effDmg -= absorbed;
+      const bubble = e.mesh.getObjectByName('shieldBubble');
+      if (bubble) bubble.visible = e.shieldHp > 0;
+      this.spawnParticles(e.pos, 8, 0x9ef0ff, 3.8, 0.9);
+      if (effDmg <= 0) {
+        this.sound.playBubblePop();
+        this.addFloatingText(`护盾 -${absorbed}`, e.pos, '#7de8ff', 'damage', 0.95);
+        return;
+      }
+    }
+
+    e.hp = Math.max(0, e.hp - effDmg);
     e.hitFlash = 0.16;
     e.squash = heavy ? 0.52 : 0.32;
     this.sound.playHit(heavy, e.type);
+
+    // Universal Stagger Bar reduction (+50% when enemy is charging ult!)
+    if (e.maxStagger > 0 && e.stunTimer <= 0 && staggerDmg > 0) {
+      const ultBonus = e.isChargingUlt ? 1.5 : 1.0;
+      e.stagger = Math.max(0, e.stagger - staggerDmg * ultBonus);
+      if (e.stagger <= 0) {
+        e.stunTimer = 3.2;
+        e.stagger = 0;
+        e.isChargingUlt = false;
+        e.invincible = false;
+        e.state = 'recover';
+        e.stateTimer = 3.2;
+        const stars = e.mesh.getObjectByName('stunStars');
+        if (stars) stars.visible = true;
+        this.hitstopTimer = 0.07;
+        this.shakeStrength = Math.max(this.shakeStrength, 0.45);
+        this.sound.playGearChime();
+        this.spawnParticles(e.pos, 26, 0xffe066, 6.2, 1.35);
+        this.addFloatingText('破防眩晕！2倍易伤', e.pos, '#ffd24a', 'pickup', 1.35);
+      }
+    }
 
     // Knockback away from player
     if (!e.isBoss) {
@@ -2003,7 +2630,7 @@ export class GameEngine {
     }
 
     this.spawnParticles(e.pos, heavy ? 14 : 7, heavy ? 0xffe27a : 0xff9ebc, heavy ? 5.6 : 3.8, heavy ? 1.15 : 0.85);
-    this.addFloatingText(customLabel ?? `${dmg}`, e.pos, heavy ? '#ffbe2e' : '#ffffff', 'damage', heavy ? 1.28 : 1.0);
+    this.addFloatingText(label ?? `${effDmg}`, e.pos, textColor, 'damage', heavy ? 1.28 : 1.0);
 
     // Boss phase transitions
     if (e.type === 'boss_bear' && e.phase === 1 && e.hp <= e.maxHp * 0.5 && e.hp > 0) {
@@ -2021,6 +2648,40 @@ export class GameEngine {
           2.8
         );
       }
+    } else if (e.type === 'boss_crab' && e.hp > 0) {
+      if ((e.hp <= e.maxHp * 0.6 && e.shellChargeCount < 1) || (e.hp <= e.maxHp * 0.3 && e.shellChargeCount < 2)) {
+        e.shellChargeCount++;
+        e.phase = Math.min(3, e.shellChargeCount + 1);
+        e.invincible = true;
+        e.isChargingUlt = true;
+        e.state = 'windup';
+        e.stateTimer = 1.15;
+        e.dashTarget = this.playerPos.clone();
+        this.shakeStrength = 0.4;
+        this.showBanner('甜筒寄居蟹王缩壳无敌！', '快站到焦糖礁石后方，引诱它撞碎礁石触发破防眩晕！', '#f4a261', 3.8);
+      }
+    } else if (e.type === 'boss_penguin' && e.hp > 0 && e.phase === 1 && e.hp <= e.maxHp * 0.5) {
+      e.phase = 2;
+      e.iceArmor = true;
+      const iceMesh = e.mesh.getObjectByName('iceArmor');
+      if (iceMesh) iceMesh.visible = true;
+      this.showBanner('贪睡雪球大企鹅重新凝结冰甲！', '将其引到燃烧火盆旁或用【蓄力重击】融化冰甲', '#7dd3fc', 3.4);
+    } else if (e.type === 'boss_knight' && e.hp > 0 && e.phase === 1 && e.hp <= e.maxHp * 0.5) {
+      e.phase = 2;
+      this.showBanner('过载发条骑士进入超频阶段！', '三连突进加快，并召唤双发条残影同时斩击！', '#ff8c69', 3.2);
+    } else if (e.type === 'boss_owl' && e.hp > 0) {
+      const nextPhase = e.hp <= e.maxHp * 0.35 ? 3 : e.hp <= e.maxHp * 0.7 ? 2 : 1;
+      if (nextPhase > e.phase) {
+        e.phase = nextPhase;
+        if (nextPhase === 2 && this.stageRuntime) {
+          this.stageRuntime.auroraMode = 'ice';
+          this.stageRuntime.auroraSwitchTimer = 8.5;
+          this.showBanner('第二乐章 · 极光幻境切换！', '场地交替冻结成冰面或刮起梦境强风', '#a5b4fc', 3.6);
+        } else if (nextPhase === 3 && this.stageRuntime) {
+          this.stageRuntime.auroraMode = 'none';
+          this.showBanner('终末乐章 · 全屏星光雨降临！', '看准地面金圈落点，用二段冲刺穿梭星雨！', '#ffd452', 3.8);
+        }
+      }
     }
 
     if (e.hp <= 0) {
@@ -2034,6 +2695,26 @@ export class GameEngine {
     this.spawnParticles(e.pos, e.isBoss ? 34 : 16, 0x9ef0ff, e.isBoss ? 6.8 : 4.6, e.isBoss ? 1.4 : 1.0);
     this.gainExp(e.expReward);
 
+    // Functional Mob: Caramel Slime leaves a persistent amber slow puddle!
+    if (e.type === 'caramel_slime') {
+      const puddleMat = new THREE.MeshBasicMaterial({
+        color: 0xd98026,
+        transparent: true,
+        opacity: 0.7,
+        depthWrite: false,
+      });
+      const puddleMesh = new THREE.Mesh(new THREE.CircleGeometry(2.35, 22), puddleMat);
+      puddleMesh.rotation.x = -Math.PI / 2;
+      puddleMesh.position.set(e.pos.x, this.currentMap.groundHeightAt(e.pos.x, e.pos.z) + 0.08, e.pos.z);
+      this.dynamicGroup.add(puddleMesh);
+      this.slowPuddles.push({
+        mesh: puddleMesh,
+        pos: e.pos.clone(),
+        radius: 2.35,
+        life: 6.5,
+      });
+    }
+
     // Drop magnetized Star Sugar candies (Glutton badge boosts drops by +30%!)
     const gluttonBonus = this.save.equippedBadges.includes('glutton') ? 1.3 : 1.0;
     const sugarDrops = Math.max(1, Math.round((e.isBoss ? 7 : 2) * gluttonBonus));
@@ -2044,8 +2725,31 @@ export class GameEngine {
       this.spawnPickup('heart', e.pos);
     }
 
+    // 21-Stage Campaign progression (strict VRAM disposal!)
+    if (this.stageRuntime) {
+      this.disposeObjectTree(e.mesh);
+      this.disposeObjectTree(e.telegraphMesh);
+      this.dynamicGroup.remove(e.mesh);
+      this.dynamicGroup.remove(e.telegraphMesh);
+      this.enemies = this.enemies.filter((x) => x !== e);
+
+      if (this.enemies.length === 0 && !this.stageRuntime.completed) {
+        this.stageRuntime.waveIndex++;
+        const cfg = this.stageRuntime.config;
+        const totalSteps = cfg.waves.length + (cfg.bossId ? 1 : 0);
+        if (this.stageRuntime.waveIndex < totalSteps) {
+          this.spawnStageWaveOrBoss();
+        } else {
+          this.completeActiveStage();
+        }
+      }
+      return;
+    }
+
     // V1.1 Dream Tower floor progression
     if (this.towerState.active) {
+      this.disposeObjectTree(e.mesh);
+      this.disposeObjectTree(e.telegraphMesh);
       this.dynamicGroup.remove(e.mesh);
       this.dynamicGroup.remove(e.telegraphMesh);
       this.enemies = this.enemies.filter((x) => x !== e);
@@ -2079,6 +2783,8 @@ export class GameEngine {
 
     // V1.3 Hidden Chapter 4 Workshop Boss Rush progression
     if (this.workshopState.active && this.workshopState.bossRushStage > 0) {
+      this.disposeObjectTree(e.mesh);
+      this.disposeObjectTree(e.telegraphMesh);
       this.dynamicGroup.remove(e.mesh);
       this.dynamicGroup.remove(e.telegraphMesh);
       this.enemies = this.enemies.filter((x) => x !== e);
@@ -2090,6 +2796,8 @@ export class GameEngine {
 
     // Special Story Boss outcomes (healing/soothing story!)
     if (e.type === 'boss_jelly' && !this.endlessActive) {
+      this.disposeObjectTree(e.mesh);
+      this.disposeObjectTree(e.telegraphMesh);
       this.dynamicGroup.remove(e.mesh);
       this.dynamicGroup.remove(e.telegraphMesh);
       this.enemies = this.enemies.filter((x) => x !== e);
@@ -2106,6 +2814,7 @@ export class GameEngine {
 
     if (e.type === 'boss_bear' && !this.endlessActive) {
       e.state = 'soothed';
+      this.disposeObjectTree(e.telegraphMesh);
       this.dynamicGroup.remove(e.telegraphMesh);
       this.spawnPickup('shard', e.pos.clone().add(new THREE.Vector3(0, 0, 2.2)), 2);
       this.sound.setMusicState('lullaby', this.save.gearShardsInstalled);
@@ -2118,8 +2827,10 @@ export class GameEngine {
 
     if (e.type === 'boss_whale' && !this.endlessActive) {
       e.state = 'soothed';
+      this.disposeObjectTree(e.telegraphMesh);
       this.dynamicGroup.remove(e.telegraphMesh);
       this.projectiles = this.projectiles.filter((p) => {
+        this.disposeObjectTree(p.mesh);
         this.dynamicGroup.remove(p.mesh);
         return false;
       });
@@ -2133,6 +2844,8 @@ export class GameEngine {
     }
 
     // Normal enemy removal
+    this.disposeObjectTree(e.mesh);
+    this.disposeObjectTree(e.telegraphMesh);
     this.dynamicGroup.remove(e.mesh);
     this.dynamicGroup.remove(e.telegraphMesh);
     this.enemies = this.enemies.filter((x) => x !== e);
@@ -2297,9 +3010,14 @@ export class GameEngine {
 
   private performDash() {
     const cd = this.save.dashUpgraded ? 0.65 : 1.0;
-    this.dashCooldown = cd;
+    const maxCharges = this.save.unlockedSkills.includes('double_dash') ? 2 : 1;
+    this.dashCharges = Math.max(0, this.dashCharges - 1);
+    if (this.dashRechargeTimer <= 0 && this.dashCharges < maxCharges) {
+      this.dashRechargeTimer = cd;
+    }
+    this.dashCooldown = this.dashCharges > 0 ? 0.22 : Math.max(0.22, this.dashRechargeTimer);
     this.dashTimer = 0.24;
-    this.playerInvulnTimer = 0.34;
+    this.playerInvulnTimer = 0.36;
     this.playerSquash = -0.35;
 
     const inp = this.getMoveInputVector();
@@ -2425,7 +3143,7 @@ export class GameEngine {
       for (let i = this.enemies.length - 1; i >= 0; i--) {
         const e = this.enemies[i];
         if (e && e.state !== 'soothed' && e.pos.distanceTo(tPos) < 2.8 + e.radius) {
-          this.damageEnemy(e, dmg, true, `★ ${dmg}`);
+          this.damageEnemy(e, dmg, true, `★ ${dmg}`, 28, false);
         }
       }
       for (const c of this.crystals) {
@@ -2433,7 +3151,9 @@ export class GameEngine {
           c.cooldown = 3.2;
           c.hitFlash = 0.45;
           const whale = this.enemies.find((e) => e.type === 'boss_whale' && e.state !== 'soothed');
-          if (whale) this.damageEnemy(whale, Math.round(whale.maxHp * 0.17), true, '♪ 星光共鸣');
+          if (whale) this.damageEnemy(whale, Math.round(whale.maxHp * 0.17), true, '♪ 星光共鸣', 60, true);
+          const owl = this.enemies.find((e) => e.type === 'boss_owl' && e.state !== 'soothed');
+          if (owl) this.damageEnemy(owl, Math.round(owl.maxHp * 0.11), true, '♪ 星光共鸣', 75, true);
         }
       }
     });
@@ -2459,7 +3179,11 @@ export class GameEngine {
     if (this.save.hp <= 0) {
       const stats = this.getPlayerStats();
       this.save.hp = stats.maxHp;
-      if (this.towerState.active) {
+      if (this.stageRuntime) {
+        const failedTitle = `${this.stageRuntime.config.id} ${this.stageRuntime.config.title}`;
+        this.exitStageToPlaza();
+        this.showBanner(`挑战【${failedTitle}】暂歇`, '已送回八音盒广场回满血量，可随时从冒险地图再次挑战！', '#ff9ebc', 3.8);
+      } else if (this.towerState.active) {
         const reached = this.towerState.floor;
         this.save.towerBestFloor = Math.max(this.save.towerBestFloor, reached - 1);
         this.towerState.active = false;
@@ -2513,6 +3237,12 @@ export class GameEngine {
       for (const b of this.barriers) {
         if (Math.hypot(tx - b.pos.x, tz - b.pos.z) < 1.25) return true;
       }
+      const reefs = this.currentMap.stageMechanics?.caramelReefs;
+      if (reefs) {
+        for (const r of reefs) {
+          if (r.intact && Math.hypot(tx - r.pos.x, tz - r.pos.z) < r.radius + 0.45) return true;
+        }
+      }
       return false;
     };
 
@@ -2548,6 +3278,7 @@ export class GameEngine {
   private updateSimulation(rawDt: number) {
     const dt = Math.min(rawDt, 0.05);
     this.elapsed += dt;
+    this.mats.timeUniform.value = this.elapsed;
 
     // Clouds, sine-wave marshmallow cloud sea, and drifting spores / twinkling stardust
     for (let i = 0; i < this.currentMap.clouds.length; i++) {
@@ -2575,6 +3306,16 @@ export class GameEngine {
           arr[idx] = base[idx] + Math.sin(this.elapsed * 0.55 + ph) * 0.9;
           arr[idx + 1] = 0.6 + ((base[idx + 1] + this.elapsed * 0.28 + ph) % 4.8);
           arr[idx + 2] = base[idx + 2] + Math.cos(this.elapsed * 0.48 + ph * 1.3) * 0.9;
+        }
+        posAttr.needsUpdate = true;
+      } else if (ap.mode === 'snow') {
+        for (let i = 0; i < count; i++) {
+          const ph = phases[i];
+          const idx = i * 3;
+          arr[idx + 1] -= dt * 2.1;
+          if (arr[idx + 1] < 0.35) arr[idx + 1] = 13.5;
+          arr[idx] = base[idx] + Math.sin(this.elapsed * 0.9 + ph) * 0.85;
+          arr[idx + 2] = base[idx + 2] + Math.cos(this.elapsed * 0.75 + ph) * 0.85;
         }
         posAttr.needsUpdate = true;
       } else {
@@ -2637,11 +3378,19 @@ export class GameEngine {
       if (this.currentMap.floatingPetals.length > 0) {
         for (let i = 0; i < this.currentMap.floatingPetals.length; i++) {
           const p = this.currentMap.floatingPetals[i];
-          const cycle = ((this.elapsed * 0.72 + p.phase) % 6.4) - 3.2;
-          const sway = Math.sin(this.elapsed * 1.8 + p.phase) * 0.26;
-          p.mesh.position.x = p.baseX + cycle * 0.22 + sway;
-          p.mesh.position.z = p.baseZ + cycle * 0.97;
-          p.mesh.rotation.y = this.elapsed * 0.9 + p.phase;
+          if (p.mesh instanceof THREE.Group) {
+            // Sculpted lily pads gently bob and sway in place on the shallow stream
+            p.mesh.position.x = p.baseX + Math.sin(this.elapsed * 0.95 + p.phase) * 0.14;
+            p.mesh.position.z = p.baseZ + Math.cos(this.elapsed * 0.8 + p.phase) * 0.14;
+            p.mesh.position.y = -0.025 + Math.sin(this.elapsed * 2.1 + p.phase) * 0.015;
+            p.mesh.rotation.y = p.phase + Math.sin(this.elapsed * 0.65 + p.phase) * 0.16;
+          } else {
+            const cycle = ((this.elapsed * 0.68 + p.phase) % 6.4) - 3.2;
+            const sway = Math.sin(this.elapsed * 1.8 + p.phase) * 0.24;
+            p.mesh.position.x = p.baseX + cycle * 0.22 + sway;
+            p.mesh.position.z = p.baseZ + cycle * 0.97;
+            p.mesh.rotation.y = this.elapsed * 0.9 + p.phase;
+          }
         }
       }
 
@@ -2655,24 +3404,27 @@ export class GameEngine {
       // V1.3 Music Box Jukebox smooth weather, lighting & sky particle transition
       if (!this.towerState.active) {
         const track = this.save.jukeboxTrack;
-        const targetBg = track === 'sunny' ? 0xe8f1d4 : track === 'rainy' ? 0x4b4c7a : 0x3b2d68;
-        const targetKey = track === 'sunny' ? 0xffe1a8 : track === 'rainy' ? 0x9cb4eb : 0xe4b8ff;
-        const targetKeyInt = track === 'sunny' ? 1.85 : track === 'rainy' ? 0.92 : 1.15;
-        const targetHemi = track === 'sunny' ? 0xfff4d6 : track === 'rainy' ? 0x8d95cc : 0xb3f2ea;
-        const targetRim = track === 'sunny' ? 0xffd6b0 : track === 'rainy' ? 0xffcb80 : 0xff94d8;
+        const targetBg = track === 'sunny' ? 0x96d4c8 : track === 'rainy' ? 0x4b4c7a : 0x3b2d68;
+        const targetKey = track === 'sunny' ? 0xfff0d4 : track === 'rainy' ? 0x9cb4eb : 0xe4b8ff;
+        const targetKeyInt = track === 'sunny' ? 2.2 : track === 'rainy' ? 1.05 : 1.25;
+        const targetHemi = track === 'sunny' ? 0xcceeff : track === 'rainy' ? 0x8d95cc : 0xb3f2ea;
+        const targetRim = track === 'sunny' ? 0xffe0b2 : track === 'rainy' ? 0xffcb80 : 0xff94d8;
         const targetLampInt = track === 'rainy' ? 2.4 : track === 'aurora' ? 1.5 : 0.35;
 
         const lerpRate = Math.min(1, dt * 2.2);
         if (this.scene.background instanceof THREE.Color) {
-          this.scene.background.lerp(new THREE.Color(targetBg), lerpRate);
+          this.scene.background.lerp(_tmpCol.setHex(targetBg), lerpRate);
         }
-        if (this.scene.fog) {
-          this.scene.fog.color.lerp(new THREE.Color(targetBg), lerpRate);
+        if (track === 'sunny') {
+          if (this.scene.fog) this.scene.fog = null;
+        } else {
+          if (!this.scene.fog) this.scene.fog = new THREE.Fog(targetBg, 48, 145);
+          this.scene.fog.color.lerp(_tmpCol.setHex(targetBg), lerpRate);
         }
-        this.keyLight.color.lerp(new THREE.Color(targetKey), lerpRate);
+        this.keyLight.color.lerp(_tmpCol.setHex(targetKey), lerpRate);
         this.keyLight.intensity = THREE.MathUtils.damp(this.keyLight.intensity, targetKeyInt, 2.5, dt);
-        this.hemiLight.color.lerp(new THREE.Color(targetHemi), lerpRate);
-        this.rimLight.color.lerp(new THREE.Color(targetRim), lerpRate);
+        this.hemiLight.color.lerp(_tmpCol.setHex(targetHemi), lerpRate);
+        this.rimLight.color.lerp(_tmpCol.setHex(targetRim), lerpRate);
         for (const lamp of this.currentMap.plazaLampLights) {
           lamp.intensity = THREE.MathUtils.damp(lamp.intensity, targetLampInt, 3, dt);
         }
@@ -2793,10 +3545,13 @@ export class GameEngine {
     // Level-up light pillar decay
     if (this.levelPillarTimer > 0) {
       this.levelPillarTimer -= dt;
+      this.levelPillarMesh.visible = this.levelPillarTimer > 0;
       this.levelPillarMesh.position.set(this.playerPos.x, 7, this.playerPos.z);
       const pm = this.levelPillarMesh.material as THREE.MeshBasicMaterial;
       pm.opacity = Math.max(0, (this.levelPillarTimer / 1.4) * 0.55);
       this.levelPillarMesh.scale.setScalar(1 + (1.4 - this.levelPillarTimer) * 0.45);
+    } else if (this.levelPillarMesh.visible) {
+      this.levelPillarMesh.visible = false;
     }
 
     // Handle Bounce Mushroom joyful arc launch!
@@ -2849,10 +3604,46 @@ export class GameEngine {
       return;
     }
 
+    // Double Dash charge regeneration
+    const dashCdMax = this.save.dashUpgraded ? 0.65 : 1.0;
+    const maxDashCharges = this.save.unlockedSkills.includes('double_dash') ? 2 : 1;
+    if (this.dashCharges < maxDashCharges) {
+      this.dashRechargeTimer -= simDt;
+      if (this.dashRechargeTimer <= 0) {
+        this.dashCharges = Math.min(maxDashCharges, this.dashCharges + 1);
+        this.dashRechargeTimer = this.dashCharges < maxDashCharges ? dashCdMax : 0;
+      }
+    } else {
+      this.dashRechargeTimer = 0;
+    }
+
+    // Charged Heavy hold timer & golden charge aura visual
+    const chargeMat = this.chargeAuraMesh.material as THREE.MeshBasicMaterial;
+    if (
+      this.attackKeyHeld &&
+      this.save.unlockedSkills.includes('charged_heavy') &&
+      !this.activeDialogue &&
+      !this.stageClearSummary
+    ) {
+      this.attackHoldTime = Math.min(1.0, this.attackHoldTime + dt);
+      const ratio = Math.min(1, this.attackHoldTime / 0.55);
+      chargeMat.opacity = ratio > 0.2 ? 0.25 + ratio * 0.65 : 0;
+      chargeMat.color.setHex(ratio >= 0.82 ? 0xffd24a : 0xfff0a6);
+      this.chargeAuraMesh.scale.setScalar(0.65 + ratio * 0.95);
+      this.chargeAuraMesh.rotation.z += dt * (4 + ratio * 8);
+    } else {
+      chargeMat.opacity = THREE.MathUtils.damp(chargeMat.opacity, 0, 12, dt);
+    }
+
     let isMoving = false;
-    if (!this.activeDialogue && this.towerState.pendingBlessingChoices.length === 0 && !this.towerState.restShopOpen) {
+    if (
+      !this.activeDialogue &&
+      !this.stageClearSummary &&
+      this.towerState.pendingBlessingChoices.length === 0 &&
+      !this.towerState.restShopOpen
+    ) {
       // Buffered inputs
-      if (this.bufferedDash > 0 && this.dashCooldown <= 0) {
+      if (this.bufferedDash > 0 && this.dashCooldown <= 0 && this.dashCharges > 0) {
         this.bufferedDash = 0;
         this.performDash();
       } else if (this.bufferedAttack > 0 && this.attackCooldown <= 0 && this.dashTimer <= 0 && this.skill1Timer <= 0) {
@@ -2860,26 +3651,98 @@ export class GameEngine {
         this.performAttack();
       }
 
+      // Compute stage terrain speed / ice / wind modifiers
+      const sm = this.currentMap.stageMechanics;
+      let moveMult = this.isChilled ? 0.72 : 1.0;
+
+      // Ch4 High Tide slows player 35% unless standing on a highland reef
+      if (this.stageRuntime?.tideHigh && sm) {
+        const onHighland = sm.highlandZones.some((h) => Math.hypot(this.playerPos.x - h.x, this.playerPos.z - h.z) <= h.r);
+        if (!onHighland) moveMult *= 0.65;
+      }
+
+      // Caramel Slime amber slow puddles
+      for (const pd of this.slowPuddles) {
+        if (Math.hypot(this.playerPos.x - pd.pos.x, this.playerPos.z - pd.pos.z) <= pd.radius) {
+          moveMult *= 0.58;
+          break;
+        }
+      }
+
+      // Ch5 / Ch7 Ice surface low-friction gliding detection
+      let onIce = false;
+      if (sm && sm.iceZones.length > 0) {
+        onIce = sm.iceZones.some((z) => Math.hypot(this.playerPos.x - z.x, this.playerPos.z - z.z) <= z.r);
+      }
+      if (this.stageRuntime?.auroraMode === 'ice') onIce = true;
+
       // Movement & Dash
       const stats = this.getPlayerStats();
       if (this.dashTimer > 0) {
         this.dashTimer -= simDt;
         const dashSpd = this.save.dashUpgraded ? 21.5 : 18.0;
         this.tryMovePlayer(this.dashDir.x * dashSpd * simDt, this.dashDir.z * dashSpd * simDt);
+        this.iceVel.set(this.dashDir.x * 5, 0, this.dashDir.z * 5);
         isMoving = true;
       } else {
         const moveVec = this.getMoveInputVector();
-        if (moveVec.lengthSq() > 0.01) {
-          isMoving = true;
-          this.hasMovedWasd = true;
-          const spd = this.skill1Timer > 0 ? stats.moveSpeed * 0.85 : stats.moveSpeed;
-          this.tryMovePlayer(moveVec.x * spd * simDt, moveVec.z * spd * simDt);
-          const targetFace = Math.atan2(moveVec.x, moveVec.z);
-          let diff = targetFace - this.playerFacing;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          this.playerFacing += diff * Math.min(1, dt * 14);
+        const baseSpd = (this.skill1Timer > 0 ? stats.moveSpeed * 0.85 : stats.moveSpeed) * moveMult;
+        if (onIce) {
+          const targetVx = moveVec.x * baseSpd * 1.1;
+          const targetVz = moveVec.z * baseSpd * 1.1;
+          const accel = moveVec.lengthSq() > 0.01 ? 3.2 : 1.5;
+          this.iceVel.x = THREE.MathUtils.damp(this.iceVel.x, targetVx, accel, simDt);
+          this.iceVel.z = THREE.MathUtils.damp(this.iceVel.z, targetVz, accel, simDt);
+          if (this.iceVel.lengthSq() > 0.05) {
+            isMoving = true;
+            this.hasMovedWasd = true;
+            this.tryMovePlayer(this.iceVel.x * simDt, this.iceVel.z * simDt);
+          }
+          if (moveVec.lengthSq() > 0.01) {
+            const targetFace = Math.atan2(moveVec.x, moveVec.z);
+            let diff = targetFace - this.playerFacing;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            this.playerFacing += diff * Math.min(1, dt * 12);
+          }
+        } else {
+          this.iceVel.set(0, 0, 0);
+          if (moveVec.lengthSq() > 0.01) {
+            isMoving = true;
+            this.hasMovedWasd = true;
+            this.tryMovePlayer(moveVec.x * baseSpd * simDt, moveVec.z * baseSpd * simDt);
+            const targetFace = Math.atan2(moveVec.x, moveVec.z);
+            let diff = targetFace - this.playerFacing;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            this.playerFacing += diff * Math.min(1, dt * 14);
+          }
         }
+      }
+
+      // Ch6 Rotating Floor Gear tangential carry
+      if (sm && sm.floorGears.length > 0 && this.dashTimer <= 0) {
+        for (const fg of sm.floorGears) {
+          const rx = this.playerPos.x - fg.x;
+          const rz = this.playerPos.z - fg.z;
+          const d = Math.hypot(rx, rz);
+          if (d <= fg.r && d > 0.1) {
+            const angleStep = fg.omega * simDt;
+            // Gear rotates around Y axis (mesh.rotation.y += omega * dt) -> tangential delta
+            const nx = rx * Math.cos(angleStep) + rz * Math.sin(angleStep);
+            const nz = -rx * Math.sin(angleStep) + rz * Math.cos(angleStep);
+            this.tryMovePlayer(nx - rx, nz - rz);
+            break;
+          }
+        }
+      }
+
+      // Ch7 Dream Wind push
+      if (this.stageRuntime?.auroraMode === 'wind' && this.dashTimer <= 0) {
+        this.tryMovePlayer(
+          this.stageRuntime.windDir.x * 2.5 * simDt,
+          this.stageRuntime.windDir.z * 2.5 * simDt
+        );
       }
 
       // V1.2 Lazy Badge: stand still > 2s -> regen 3% max HP per sec
@@ -2946,7 +3809,7 @@ export class GameEngine {
           this.skill1HitTick = 0.17;
           const smDmgMult = 1 + 0.3 * this.getBlessingCount('sm_dmg');
           const dmg = Math.round(stats.atk * 0.95 * smDmgMult);
-          this.applyMeleeHit(3.6 * wwRangeMult, dmg, true, true, true);
+          this.applyMeleeHit(3.6 * wwRangeMult, dmg, true, true, true, undefined, 16, false);
         }
       } else {
         this.playerRig.bodyGroup.rotation.y = THREE.MathUtils.damp(this.playerRig.bodyGroup.rotation.y, 0, 12, dt);
@@ -2954,8 +3817,8 @@ export class GameEngine {
         this.playerRig.whirlwindRing.scale.setScalar(1);
       }
 
-      // Check triggers & Bounce Mushroom (only outside Dream Tower / Workshop)
-      if (!this.towerState.active && !this.workshopState.active) {
+      // Check triggers & Bounce Mushroom (only outside Dream Tower / Workshop / 21-Stage)
+      if (!this.towerState.active && !this.workshopState.active && !this.stageRuntime) {
         this.checkZoneTriggers();
       }
     }
@@ -2967,6 +3830,7 @@ export class GameEngine {
       m.mesh.rotation.y += dt * 7;
       m.mesh.scale.setScalar(1 + Math.sin(this.elapsed * 20) * 0.2);
       if (m.timer <= 0) {
+        this.disposeObjectTree(m.mesh);
         this.dynamicGroup.remove(m.mesh);
         this.starMines.splice(i, 1);
         this.sound.playStarMineBoom();
@@ -2974,7 +3838,7 @@ export class GameEngine {
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const e = this.enemies[j];
           if (e && e.state !== 'soothed' && e.pos.distanceTo(m.pos) <= 3.1 + e.radius) {
-            this.damageEnemy(e, m.damage, true, `✦ ${m.damage}`);
+            this.damageEnemy(e, m.damage, true, `✦ ${m.damage}`, 20, false);
           }
         }
       }
@@ -2992,12 +3856,13 @@ export class GameEngine {
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const e = this.enemies[j];
           if (e && e.state !== 'soothed' && e.pos.distanceTo(sl.pos) <= sl.radius + e.radius) {
-            this.damageEnemy(e, sl.damage, true, `跳跳爆裂 ${sl.damage}`);
+            this.damageEnemy(e, sl.damage, true, `跳跳爆裂 ${sl.damage}`, 24, false);
           }
         }
       }
     }
 
+    this.updateStageMechanics(simDt);
     this.animatePlayerVisuals(dt, isMoving);
     this.updateNpcs(dt);
     this.updateEnemies(simDt);
@@ -3009,6 +3874,284 @@ export class GameEngine {
     this.updateGuidingFireflies(dt);
     this.updateEndlessWaves(dt);
     this.updateCamera(dt);
+  }
+
+  private updateStageMechanics(dt: number) {
+    const sm = this.currentMap.stageMechanics;
+
+    if (this.stageRuntime && !this.activeDialogue && !this.stageClearSummary) {
+      this.stageRuntime.elapsed += dt;
+    }
+
+    // 1. Chapter 4 Tide Rise/Recede (15s cycle) & Caramel Reef respawn
+    if (sm?.tideWaterMesh && this.stageRuntime) {
+      this.mats.sodaSeaTex.offset.y -= dt * 0.14;
+      this.mats.sodaSeaTex.offset.x += dt * 0.05;
+      this.mats.sodaSeaBumpTex.offset.y -= dt * 0.2;
+
+      if (!this.activeDialogue && !this.stageClearSummary) {
+        this.stageRuntime.tidePhase += dt;
+      }
+      // 15s low/high smooth cycle
+      const waveVal = Math.sin((this.stageRuntime.tidePhase / 15) * Math.PI * 2 - Math.PI / 2);
+      const targetY = THREE.MathUtils.lerp(-0.42, 0.26, (waveVal + 1) * 0.5);
+      sm.tideWaterMesh.position.y = targetY;
+      if (sm.tideFoamMesh) {
+        sm.tideFoamMesh.position.y = targetY + 0.04;
+        sm.tideFoamMesh.rotation.z += dt * 0.12;
+      }
+      const nowHigh = targetY > 0.06;
+      if (nowHigh && !this.stageRuntime.tideHigh) {
+        this.showBanner('涨潮啦！低洼沙滩减速 35%', '快躲到奶油高地礁石上灵活走位！', '#6ad4ff', 2.4);
+      }
+      this.stageRuntime.tideHigh = nowHigh;
+    }
+
+    if (sm && sm.caramelReefs.length > 0) {
+      for (const r of sm.caramelReefs) {
+        if (!r.intact) {
+          r.respawnTimer -= dt;
+          if (r.respawnTimer <= 0) {
+            r.intact = true;
+            r.mesh.visible = true;
+            this.spawnParticles(r.pos, 12, 0xffd288, 4.2, 1.0);
+          }
+        }
+      }
+    }
+
+    // 2. Chapter 5 Fire Braziers, Cold Meter & Penguin Boss Ice Armor Melting
+    if (sm && sm.braziers.length > 0 && this.stageRuntime && !this.activeDialogue && !this.stageClearSummary) {
+      let nearLitBrazier = false;
+      for (const b of sm.braziers) {
+        if (b.lit) {
+          b.litTimer -= dt;
+          if (b.flame) {
+            b.flame.scale.setScalar(0.92 + Math.sin(this.elapsed * 12 + b.pos.x) * 0.14);
+          }
+          if (b.litTimer <= 0) {
+            b.lit = false;
+            if (b.flame) b.flame.visible = false;
+            if (b.light) b.light.intensity = 0.0;
+          } else {
+            if (Math.hypot(this.playerPos.x - b.pos.x, this.playerPos.z - b.pos.z) < 4.5) {
+              nearLitBrazier = true;
+            }
+            // Melt Penguin Boss Ice Armor if lured near a lit brazier!
+            for (const e of this.enemies) {
+              if (e.type === 'boss_penguin' && e.iceArmor && Math.hypot(e.pos.x - b.pos.x, e.pos.z - b.pos.z) < 4.8) {
+                e.warmNearTimer += dt;
+                if (e.warmNearTimer >= 1.3) {
+                  e.iceArmor = false;
+                  e.warmNearTimer = 0;
+                  const iceMesh = e.mesh.getObjectByName('iceArmor');
+                  if (iceMesh) iceMesh.visible = false;
+                  this.sound.playBubblePop();
+                  this.spawnParticles(e.pos, 24, 0xffb36b, 5.8, 1.25);
+                  this.addFloatingText('火盆融化冰甲！', e.pos, '#ffae42', 'pickup', 1.35);
+                  this.damageEnemy(e, 1, false, undefined, 70, false);
+                }
+              }
+            }
+          }
+        }
+      }
+      if (this.stageRuntime.config.mechanics.includes('cold')) {
+        if (nearLitBrazier) {
+          this.coldMeter = Math.max(0, this.coldMeter - dt * 28);
+        } else {
+          this.coldMeter = Math.min(100, this.coldMeter + dt * 6.8);
+        }
+        const prevChilled = this.isChilled;
+        this.isChilled = this.coldMeter >= 98;
+        if (this.isChilled && !prevChilled) {
+          this.showBanner('寒气值已满 · 移速与攻速下降！', '快靠近或击打烤火盆重新点燃取暖！', '#7dd3fc', 2.6);
+        }
+      }
+    }
+
+    // 3. Chapter 6 Rotating Floor Gears & 6s Clockwork Laser Pillars
+    if (sm && sm.floorGears.length > 0) {
+      for (const fg of sm.floorGears) {
+        fg.mesh.rotation.y += fg.omega * dt;
+      }
+    }
+
+    if (sm && sm.laserEmitters.length > 0 && !this.activeDialogue && !this.stageClearSummary) {
+      for (const em of sm.laserEmitters) {
+        em.timer += dt;
+        const cycle = em.timer % 6.0;
+        const warnMat = em.warnLine.material as THREE.MeshBasicMaterial;
+        const beamMat = em.beamMesh.material as THREE.MeshBasicMaterial;
+
+        if (cycle < 2.2) {
+          em.phase = 'idle';
+          em.warnLine.visible = false;
+          em.beamMesh.visible = false;
+          em.angle = em.baseAngle + Math.sin(this.elapsed * 0.4) * 0.25;
+        } else if (cycle < 3.6) {
+          em.phase = 'warn';
+          em.warnLine.visible = true;
+          em.beamMesh.visible = false;
+          warnMat.opacity = 0.4 + Math.sin(this.elapsed * 18) * 0.25;
+        } else {
+          em.phase = 'fire';
+          em.warnLine.visible = false;
+          em.beamMesh.visible = true;
+          beamMat.opacity = 0.85;
+          em.angle += em.sweepSpeed * dt;
+
+          // Distance from player to laser segment
+          const dirX = Math.sin(em.angle);
+          const dirZ = Math.cos(em.angle);
+          const relX = this.playerPos.x - em.origin.x;
+          const relZ = this.playerPos.z - em.origin.z;
+          const proj = THREE.MathUtils.clamp(relX * dirX + relZ * dirZ, 0, em.length);
+          const closestX = em.origin.x + dirX * proj;
+          const closestZ = em.origin.z + dirZ * proj;
+          const dist = Math.hypot(this.playerPos.x - closestX, this.playerPos.z - closestZ);
+          if (dist < 0.72) {
+            if (this.playerInvulnTimer > 0 && this.dashTimer > 0) {
+              if (Math.random() < 0.15) {
+                this.addFloatingText('完美穿光！', this.playerPos, '#7df0d4', 'pickup', 1.1);
+              }
+            } else {
+              this.hurtPlayer(16, new THREE.Vector3(closestX, 0.5, closestZ));
+            }
+          }
+        }
+
+        const dirX = Math.sin(em.angle);
+        const dirZ = Math.cos(em.angle);
+        const midX = em.origin.x + dirX * (em.length * 0.5);
+        const midZ = em.origin.z + dirZ * (em.length * 0.5);
+        em.warnLine.position.set(midX, 0.24, midZ);
+        em.warnLine.rotation.y = em.angle;
+        em.beamMesh.position.set(midX, 0.9, midZ);
+        em.beamMesh.rotation.y = em.angle;
+      }
+    }
+
+    // 4. Chapter 7 Rotating Note Rings & Dynamic Aurora Mode (Ice / Wind)
+    if (sm && sm.noteRings.length > 0) {
+      sm.noteRings.forEach((ring, idx) => {
+        ring.rotation.y += dt * (idx % 2 === 0 ? 0.25 : -0.32);
+      });
+    }
+    if (sm?.dynamicIceOverlay && this.stageRuntime) {
+      const iceMat = sm.dynamicIceOverlay.material as THREE.MeshStandardMaterial;
+      const targetOp = this.stageRuntime.auroraMode === 'ice' ? 0.58 : 0;
+      iceMat.opacity = THREE.MathUtils.damp(iceMat.opacity, targetOp, 3.5, dt);
+      sm.dynamicIceOverlay.visible = iceMat.opacity > 0.02;
+
+      if (this.stageRuntime.auroraMode !== 'none' && !this.activeDialogue && !this.stageClearSummary) {
+        this.stageRuntime.auroraSwitchTimer -= dt;
+        if (this.stageRuntime.auroraSwitchTimer <= 0) {
+          this.stageRuntime.auroraSwitchTimer = 8.5;
+          if (this.stageRuntime.auroraMode === 'ice') {
+            this.stageRuntime.auroraMode = 'wind';
+            const wa = Math.random() * Math.PI * 2;
+            this.stageRuntime.windDir.set(Math.cos(wa), 0, Math.sin(wa));
+            this.showBanner('极光幻境 · 梦境强风吹起！', '稳住步伐，小心被强风推向音符弹幕', '#c496ff', 2.4);
+          } else {
+            this.stageRuntime.auroraMode = 'ice';
+            this.showBanner('极光幻境 · 星辰冰面冻结！', '地面变得光滑，注意滑行惯性', '#7dd3fc', 2.4);
+          }
+        }
+      }
+    }
+
+    // 5. Caramel Slime Slow Puddles
+    for (let i = this.slowPuddles.length - 1; i >= 0; i--) {
+      const pd = this.slowPuddles[i];
+      pd.life -= dt;
+      const pm = pd.mesh.material as THREE.MeshBasicMaterial;
+      pm.opacity = Math.min(0.68, pd.life * 0.45);
+      if (pd.life <= 0) {
+        this.disposeObjectTree(pd.mesh);
+        this.dynamicGroup.remove(pd.mesh);
+        this.slowPuddles.splice(i, 1);
+      }
+    }
+
+    // 6. Chapter 5 Penguin Growing Rolling Snowballs
+    for (let i = this.rollingSnowballs.length - 1; i >= 0; i--) {
+      const sb = this.rollingSnowballs[i];
+      sb.life -= dt;
+      sb.pos.addScaledVector(sb.dir, sb.speed * dt);
+      sb.radius = Math.min(sb.maxRadius, sb.radius + dt * 0.42);
+      sb.mesh.position.set(sb.pos.x, sb.radius + 0.1, sb.pos.z);
+      sb.mesh.scale.setScalar(sb.radius);
+      sb.mesh.rotation.x += dt * 4.5;
+
+      if (!sb.hitPlayer && Math.hypot(sb.pos.x - this.playerPos.x, sb.pos.z - this.playerPos.z) < sb.radius + 0.48) {
+        if (this.playerInvulnTimer > 0 && this.dashTimer > 0) {
+          this.addFloatingText('完美穿球！', this.playerPos, '#7df0d4', 'pickup', 1.1);
+        } else {
+          sb.hitPlayer = true;
+          this.hurtPlayer(sb.damage, sb.pos);
+        }
+      }
+      if (sb.life <= 0 || sb.pos.length() > 17) {
+        this.spawnParticles(sb.pos, 14, 0xffffff, 4.5, 1.1);
+        this.disposeObjectTree(sb.mesh);
+        this.dynamicGroup.remove(sb.mesh);
+        this.rollingSnowballs.splice(i, 1);
+      }
+    }
+
+    // 7. Chapter 7 Owl Phase-3 Telegraphed Star Rain Zones
+    for (let i = this.starRainZones.length - 1; i >= 0; i--) {
+      const sz = this.starRainZones[i];
+      sz.timer -= dt;
+      const u = 1 - Math.max(0, sz.timer / sz.maxTimer);
+      sz.starMesh.position.set(sz.pos.x, THREE.MathUtils.lerp(13.5, 0.45, u * u), sz.pos.z);
+      sz.starMesh.rotation.y += dt * 6;
+      const rm = sz.ringMesh.material as THREE.MeshBasicMaterial;
+      rm.opacity = 0.35 + u * 0.55;
+      sz.ringMesh.scale.setScalar(0.85 + u * 0.2);
+
+      if (sz.timer <= 0 && !sz.exploded) {
+        sz.exploded = true;
+        this.sound.playStarMineBoom();
+        this.spawnParticles(sz.pos, 18, 0xffe066, 5.8, 1.2);
+        if (Math.hypot(sz.pos.x - this.playerPos.x, sz.pos.z - this.playerPos.z) < sz.radius) {
+          this.hurtPlayer(sz.damage, sz.pos);
+        }
+        this.disposeObjectTree(sz.ringMesh);
+        this.disposeObjectTree(sz.starMesh);
+        this.dynamicGroup.remove(sz.ringMesh);
+        this.dynamicGroup.remove(sz.starMesh);
+        this.starRainZones.splice(i, 1);
+      }
+    }
+
+    // 8. Chapter 6 Clockwork Knight Phantom Clone Slashes
+    for (let i = this.phantomSlashes.length - 1; i >= 0; i--) {
+      const ps = this.phantomSlashes[i];
+      ps.timer -= dt;
+      if (ps.timer > 0.35) {
+        // Warning phase
+        (ps.warnMesh.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(this.elapsed * 20) * 0.25;
+      } else if (!ps.slashed) {
+        ps.slashed = true;
+        ps.warnMesh.visible = false;
+        this.sound.playSwing(3);
+      } else {
+        ps.pos.addScaledVector(ps.dir, 18 * dt);
+        ps.mesh.position.copy(ps.pos);
+        if (Math.hypot(ps.pos.x - this.playerPos.x, ps.pos.z - this.playerPos.z) < 1.5) {
+          this.hurtPlayer(ps.damage, ps.pos);
+        }
+      }
+      if (ps.timer <= 0) {
+        this.disposeObjectTree(ps.mesh);
+        this.disposeObjectTree(ps.warnMesh);
+        this.dynamicGroup.remove(ps.mesh);
+        this.dynamicGroup.remove(ps.warnMesh);
+        this.phantomSlashes.splice(i, 1);
+      }
+    }
   }
 
   private animatePlayerVisuals(dt: number, isMoving: boolean) {
@@ -3197,6 +4340,17 @@ export class GameEngine {
       const sy = 1 - e.squash * 0.36;
       e.mesh.scale.set(sx, sy, sx);
 
+      // Sync universal Shield Bubble, Stun Stars & Ice Armor visuals
+      const shieldBubble = e.mesh.getObjectByName('shieldBubble');
+      if (shieldBubble) shieldBubble.visible = e.shieldHp > 0;
+      const stunStars = e.mesh.getObjectByName('stunStars');
+      if (stunStars) {
+        stunStars.visible = e.stunTimer > 0;
+        if (e.stunTimer > 0) stunStars.rotation.y += dt * 4.5;
+      }
+      const iceArmorMesh = e.mesh.getObjectByName('iceArmor');
+      if (iceArmorMesh) iceArmorMesh.visible = e.iceArmor;
+
       // Animate decorative sub-parts
       const wingL = e.mesh.getObjectByName('wingL');
       const wingR = e.mesh.getObjectByName('wingR');
@@ -3205,6 +4359,17 @@ export class GameEngine {
         wingL.rotation.z = 0.25 + flap;
         wingR.rotation.z = -0.25 - flap;
       }
+      const owlWingL = e.mesh.getObjectByName('owlWingL');
+      const owlWingR = e.mesh.getObjectByName('owlWingR');
+      if (owlWingL && owlWingR) {
+        const flap = Math.sin(this.elapsed * 4.5) * 0.35;
+        owlWingL.rotation.z = 0.35 + flap;
+        owlWingR.rotation.z = -0.35 - flap;
+      }
+      const backKey = e.mesh.getObjectByName('backKey');
+      if (backKey) backKey.rotation.z += dt * (e.phase === 2 ? 6.5 : 3.2);
+      const chestGear = e.mesh.getObjectByName('chestGear');
+      if (chestGear) chestGear.rotation.z -= dt * (e.phase === 2 ? 5.2 : 2.5);
       const shard = e.mesh.getObjectByName('heldShard');
       if (shard) shard.rotation.z += dt * 1.8;
       const snore = e.mesh.getObjectByName('snoreBubble');
@@ -3222,8 +4387,23 @@ export class GameEngine {
         e.vel.multiplyScalar(Math.exp(-8 * dt));
       }
 
-      if (this.activeDialogue) {
+      if (this.activeDialogue || this.stageClearSummary) {
         e.mesh.position.copy(e.pos);
+        continue;
+      }
+
+      // Stunned state (Stagger Break -> 3.2s immobilized & 2x vulnerable!)
+      if (e.stunTimer > 0) {
+        e.stunTimer -= dt;
+        const teleMat = e.telegraphMesh.material as THREE.MeshBasicMaterial;
+        teleMat.opacity = 0;
+        e.mesh.position.set(e.pos.x, this.currentMap.groundHeightAt(e.pos.x, e.pos.z) + 0.08, e.pos.z);
+        if (e.stunTimer <= 0) {
+          e.stunTimer = 0;
+          e.stagger = e.maxStagger;
+          e.state = 'idle';
+          if (stunStars) stunStars.visible = false;
+        }
         continue;
       }
 
@@ -3237,12 +4417,12 @@ export class GameEngine {
       const teleMat = e.telegraphMesh.material as THREE.MeshBasicMaterial;
       teleMat.opacity = THREE.MathUtils.damp(teleMat.opacity, 0, 8, dt);
 
-      if (e.type === 'slime') {
+      if (e.type === 'slime' || e.type === 'caramel_slime') {
         // Hoppy melee chase
-        if (dist < 13 && dist > 1.3) {
+        if (dist < 15 && dist > 1.3) {
           e.facing = angToPlayer;
           const hop = Math.abs(Math.sin(this.elapsed * 5.2 + e.homePos.x));
-          const spd = 2.6 + hop * 1.4;
+          const spd = (e.type === 'caramel_slime' ? 2.4 : 2.6) + hop * 1.4;
           e.pos.x += Math.sin(e.facing) * spd * dt;
           e.pos.z += Math.cos(e.facing) * spd * dt;
           e.mesh.position.y = e.pos.y + hop * 0.45;
@@ -3251,6 +4431,62 @@ export class GameEngine {
           e.attackCooldown = 1.4;
           e.squash = 0.4;
           this.hurtPlayer(e.atk, e.pos);
+        }
+      } else if (e.type === 'marshmallow_priest') {
+        // Functional Mob: stays at mid-range and casts translucent bubble shields on allies!
+        e.facing = angToPlayer;
+        if (dist < 6.0) {
+          e.pos.x -= Math.sin(angToPlayer) * 2.2 * dt;
+          e.pos.z -= Math.cos(angToPlayer) * 2.2 * dt;
+        } else if (dist > 10.5) {
+          e.pos.x += Math.sin(angToPlayer) * 2.2 * dt;
+          e.pos.z += Math.cos(angToPlayer) * 2.2 * dt;
+        }
+        e.subTimer -= dt;
+        if (e.subTimer <= 0) {
+          e.subTimer = 4.6;
+          const ally = this.enemies.find((other) => other !== e && other.state !== 'soothed' && other.shieldHp <= 0);
+          if (ally) {
+            ally.shieldHp = Math.round(ally.maxHp * 0.42);
+            ally.maxShieldHp = ally.shieldHp;
+            const ab = ally.mesh.getObjectByName('shieldBubble');
+            if (ab) ab.visible = true;
+            this.sound.playHeal();
+            this.spawnParticles(ally.pos, 14, 0x9ef0ff, 4.5, 1.0);
+            this.addFloatingText('护盾加持！', ally.pos, '#7ce8ff', 'pickup', 1.05);
+          } else {
+            this.spawnEnemyProjectile(e.pos, angToPlayer, 5.6, e.atk, 0xc7a8ff, 0.42);
+          }
+        }
+      } else if (e.type === 'biscuit_shield') {
+        // Functional Mob: steady frontal guard advance + thrust with 1.0s recovery window for flanking!
+        if (e.state === 'recover') {
+          if (e.stateTimer <= 0) e.state = 'idle';
+        } else if (e.state === 'windup') {
+          teleMat.opacity = 0.65;
+          e.telegraphMesh.position.set(e.pos.x, e.pos.y + 0.1, e.pos.z);
+          e.telegraphMesh.scale.setScalar(1.3);
+          if (e.stateTimer <= 0) {
+            e.state = 'recover';
+            e.stateTimer = 1.05;
+            e.attackCooldown = 1.6;
+            e.vel.set(Math.sin(e.facing) * 8.5, 0, Math.cos(e.facing) * 8.5);
+            if (dist < e.radius + 1.4) this.hurtPlayer(e.atk, e.pos);
+          }
+        } else {
+          // Turn slowly so player can dash behind its biscuit shield!
+          let diff = angToPlayer - e.facing;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          e.facing += diff * Math.min(1, dt * 3.4);
+          if (dist < 14 && dist > 1.8) {
+            e.pos.x += Math.sin(e.facing) * 2.1 * dt;
+            e.pos.z += Math.cos(e.facing) * 2.1 * dt;
+          }
+          if (dist < 3.4 && e.attackCooldown <= 0) {
+            e.state = 'windup';
+            e.stateTimer = 0.7;
+          }
         }
       } else if (e.type === 'mushroom') {
         // Ranged slow bubble shooter with pink telegraph ring (+ Q1_04 0.4x slow-mo!)
@@ -3317,7 +4553,6 @@ export class GameEngine {
           this.hurtPlayer(e.atk, e.pos);
         }
       } else if (e.type === 'boss_jelly') {
-        // Giant Hiccuping Jelly: bounces toward player + hiccups 5-way slow rainbow bubbles
         e.facing = angToPlayer;
         if (e.state === 'windup') {
           teleMat.opacity = 0.7;
@@ -3329,7 +4564,6 @@ export class GameEngine {
             e.squash = 0.55;
             this.sound.playBubblePop();
             this.shakeStrength = 0.25;
-            // Radial hiccup bubbles
             const count = 6;
             for (let k = 0; k < count; k++) {
               const a = angToPlayer + (k / count) * Math.PI * 2;
@@ -3348,7 +4582,6 @@ export class GameEngine {
           }
         }
       } else if (e.type === 'boss_bear') {
-        // Giant Snoring Pinecone Bear (2 phases)
         e.facing = angToPlayer;
         if (e.state === 'windup') {
           teleMat.opacity = 0.72;
@@ -3379,7 +4612,6 @@ export class GameEngine {
           }
         }
       } else if (e.type === 'boss_whale') {
-        // Insomniac Cloud Whale: glides gracefully in figure-8 above center + 3-phase musical note bullet-hell!
         const orbitX = Math.sin(this.elapsed * 0.55) * 4.5;
         const orbitZ = -1 + Math.cos(this.elapsed * 0.55) * 3.2;
         e.pos.x = THREE.MathUtils.damp(e.pos.x, orbitX, 2, dt);
@@ -3409,6 +4641,275 @@ export class GameEngine {
           }
           this.sound.playBubblePop();
         }
+      } else if (e.type === 'boss_crab') {
+        // Chapter 4-3 Boss: Waffle-Cone Hermit Crab King
+        if (e.invincible) {
+          // Invincible Shell Charge! Lure into a Caramel Reef to shatter & stun!
+          if (e.state === 'windup') {
+            e.facing = angToPlayer;
+            teleMat.opacity = 0.8;
+            e.telegraphMesh.position.set(e.pos.x, e.pos.y + 0.14, e.pos.z);
+            e.telegraphMesh.scale.setScalar(2.6);
+            if (e.stateTimer <= 0) {
+              e.state = 'attack';
+              e.stateTimer = 1.35;
+              e.dashTarget = new THREE.Vector3(Math.sin(angToPlayer), 0, Math.cos(angToPlayer));
+              this.sound.playDash();
+            }
+          } else if (e.state === 'attack') {
+            const dir = e.dashTarget ?? new THREE.Vector3(Math.sin(e.facing), 0, Math.cos(e.facing));
+            e.pos.x += dir.x * 13.5 * dt;
+            e.pos.z += dir.z * 13.5 * dt;
+            e.mesh.rotation.y += dt * 10;
+
+            if (dist < e.radius + 0.9) this.hurtPlayer(Math.round(e.atk * 1.25), e.pos);
+
+            // Check collision with intact Caramel Reef -> SHATTER & STUN!
+            const reefs = this.currentMap.stageMechanics?.caramelReefs ?? [];
+            let hitReef = false;
+            for (const r of reefs) {
+              if (r.intact && Math.hypot(e.pos.x - r.pos.x, e.pos.z - r.pos.z) < r.radius + e.radius * 0.85) {
+                r.intact = false;
+                r.mesh.visible = false;
+                r.respawnTimer = 14;
+                hitReef = true;
+                e.invincible = false;
+                e.isChargingUlt = false;
+                e.stagger = 0;
+                e.stunTimer = 3.8;
+                e.state = 'recover';
+                if (stunStars) stunStars.visible = true;
+                this.hitstopTimer = 0.08;
+                this.shakeStrength = 0.55;
+                this.sound.playGearChime();
+                this.spawnParticles(r.pos, 32, 0xffd288, 7.2, 1.45);
+                this.addFloatingText('撞碎焦糖礁石 · 破防眩晕！', e.pos, '#ffd24a', 'pickup', 1.4);
+                break;
+              }
+            }
+
+            if (!hitReef && (e.stateTimer <= 0 || e.pos.length() > 14.5)) {
+              e.pos.clampLength(0, 14.2);
+              e.state = 'windup';
+              e.stateTimer = 0.95;
+            }
+          }
+        } else {
+          // Normal pincer chase + bubble fan
+          e.facing = angToPlayer;
+          if (e.state === 'windup') {
+            teleMat.opacity = 0.72;
+            e.telegraphMesh.position.set(e.pos.x, e.pos.y + 0.14, e.pos.z);
+            e.telegraphMesh.scale.setScalar(2.2);
+            if (e.stateTimer <= 0) {
+              e.state = 'idle';
+              e.attackCooldown = 2.1;
+              e.squash = 0.45;
+              this.sound.playHit(true);
+              for (let k = -2; k <= 2; k++) {
+                this.spawnEnemyProjectile(e.pos, angToPlayer + k * 0.28, 6.2, e.atk, 0x6ad4ff, 0.46);
+              }
+              if (dist < 4.3) this.hurtPlayer(e.atk, e.pos);
+            }
+          } else {
+            if (dist > 3.2) {
+              e.pos.x += Math.sin(angToPlayer) * 2.5 * dt;
+              e.pos.z += Math.cos(angToPlayer) * 2.5 * dt;
+            }
+            if (e.attackCooldown <= 0) {
+              e.state = 'windup';
+              e.stateTimer = 0.85;
+            }
+          }
+        }
+      } else if (e.type === 'boss_penguin') {
+        // Chapter 5-3 Boss: Sleepy Snowball Penguin (growing snowballs + homing icicles)
+        e.facing = angToPlayer;
+        if (e.state === 'windup') {
+          e.isChargingUlt = true;
+          teleMat.opacity = 0.75;
+          e.telegraphMesh.position.set(e.pos.x, e.pos.y + 0.14, e.pos.z);
+          e.telegraphMesh.scale.setScalar(2.4);
+          if (e.stateTimer <= 0) {
+            e.state = 'idle';
+            e.isChargingUlt = false;
+            e.attackCooldown = e.phase === 2 ? 1.85 : 2.35;
+            e.comboCount++;
+            if (e.comboCount % 2 === 1) {
+              // Spawn 1 (or 2 in phase 2) growing giant snowballs!
+              const shots = e.phase === 2 ? [-0.26, 0.26] : [0];
+              for (const off of shots) {
+                const a = angToPlayer + off;
+                const sbMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), this.mats.candy(0xf6fbff, 0xa8e0ff, 0.2));
+                const startPos = e.pos.clone().add(new THREE.Vector3(Math.sin(a) * 1.8, 0.7, Math.cos(a) * 1.8));
+                sbMesh.position.copy(startPos);
+                this.dynamicGroup.add(sbMesh);
+                this.rollingSnowballs.push({
+                  mesh: sbMesh,
+                  pos: startPos,
+                  dir: new THREE.Vector3(Math.sin(a), 0, Math.cos(a)),
+                  speed: 7.4,
+                  radius: 0.75,
+                  maxRadius: 2.15,
+                  life: 3.4,
+                  damage: Math.round(e.atk * 1.15),
+                  hitPlayer: false,
+                });
+              }
+              this.sound.playShockwave();
+            } else {
+              // Spawn 3 homing icicles!
+              for (let k = -1; k <= 1; k++) {
+                this.spawnEnemyProjectile(e.pos, angToPlayer + k * 0.48, 5.8, e.atk, 0x8ce8ff, 0.42, false, true);
+              }
+              this.sound.playBubblePop();
+            }
+          }
+        } else {
+          if (dist > 4.0) {
+            e.pos.x += Math.sin(angToPlayer) * 2.2 * dt;
+            e.pos.z += Math.cos(angToPlayer) * 2.2 * dt;
+          }
+          if (e.attackCooldown <= 0) {
+            e.state = 'windup';
+            e.stateTimer = 0.85;
+          }
+        }
+      } else if (e.type === 'boss_knight') {
+        // Chapter 6-3 Boss: Overclocked Clockwork Knight (fast 3-slash dash combo + 2 phantom clones!)
+        if (e.state === 'windup') {
+          e.facing = angToPlayer;
+          e.isChargingUlt = true;
+          teleMat.opacity = 0.78;
+          e.telegraphMesh.position.set(e.pos.x, e.pos.y + 0.14, e.pos.z);
+          e.telegraphMesh.scale.setScalar(2.3);
+          if (e.stateTimer <= 0) {
+            e.state = 'attack';
+            e.isChargingUlt = false;
+            e.stateTimer = 0.36;
+            e.vel.set(Math.sin(angToPlayer) * 16.5, 0, Math.cos(angToPlayer) * 16.5);
+            this.sound.playSwing(3);
+
+            // Spawn 2 Phantom Clone Slashes on final hit (or every hit in phase 2)!
+            if (e.comboCount === 2 || e.phase === 2) {
+              for (const side of [-1, 1]) {
+                const ghost = new THREE.Group();
+                const gMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.48 });
+                const gBody = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.85, 2.0, 10), gMat);
+                gBody.position.y = 1.0;
+                ghost.add(gBody);
+                const perpAng = angToPlayer + side * 0.55;
+                const startPos = e.pos.clone().add(new THREE.Vector3(Math.sin(perpAng) * 2.8, 0, Math.cos(perpAng) * 2.8));
+                ghost.position.copy(startPos);
+                const pDir = new THREE.Vector3(this.playerPos.x - startPos.x, 0, this.playerPos.z - startPos.z).normalize();
+                ghost.rotation.y = Math.atan2(pDir.x, pDir.z);
+                this.dynamicGroup.add(ghost);
+
+                const warnMesh = new THREE.Mesh(
+                  new THREE.PlaneGeometry(0.9, 10),
+                  new THREE.MeshBasicMaterial({ color: 0xff9470, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+                );
+                warnMesh.rotation.x = -Math.PI / 2;
+                warnMesh.rotation.z = -Math.atan2(pDir.x, pDir.z);
+                warnMesh.position.set(startPos.x + pDir.x * 5, 0.22, startPos.z + pDir.z * 5);
+                this.dynamicGroup.add(warnMesh);
+
+                this.phantomSlashes.push({
+                  mesh: ghost,
+                  warnMesh,
+                  pos: startPos,
+                  dir: pDir,
+                  timer: 0.85,
+                  slashed: false,
+                  damage: Math.round(e.atk * 0.9),
+                });
+              }
+            }
+          }
+        } else if (e.state === 'attack') {
+          if (dist < e.radius + 1.25) this.hurtPlayer(e.atk, e.pos);
+          if (e.stateTimer <= 0) {
+            e.comboCount++;
+            if (e.comboCount < 3) {
+              e.state = 'windup';
+              e.stateTimer = e.phase === 2 ? 0.36 : 0.48;
+            } else {
+              e.comboCount = 0;
+              e.state = 'idle';
+              e.attackCooldown = e.phase === 2 ? 1.5 : 2.1;
+            }
+          }
+        } else {
+          e.facing = angToPlayer;
+          if (dist > 3.2) {
+            e.pos.x += Math.sin(angToPlayer) * 3.4 * dt;
+            e.pos.z += Math.cos(angToPlayer) * 3.4 * dt;
+          }
+          if (e.attackCooldown <= 0) {
+            e.state = 'windup';
+            e.stateTimer = 0.72;
+          }
+        }
+      } else if (e.type === 'boss_owl') {
+        // Chapter 7-3 Final Boss: Dreamweaver Starlight Owl
+        const orbitX = Math.sin(this.elapsed * 0.65) * 5.2;
+        const orbitZ = Math.cos(this.elapsed * 0.65) * 4.0;
+        e.pos.x = THREE.MathUtils.damp(e.pos.x, orbitX, 2.2, dt);
+        e.pos.z = THREE.MathUtils.damp(e.pos.z, orbitZ, 2.2, dt);
+        e.facing = angToPlayer;
+
+        if (e.attackCooldown <= 0) {
+          const noteColors = [0xffa6d0, 0x8ce8ff, 0xffe27a, 0xc7a8ff];
+          if (e.phase === 1) {
+            e.attackCooldown = 1.9;
+            for (let k = 0; k < 8; k++) {
+              const a = (k / 8) * Math.PI * 2 + this.elapsed;
+              this.spawnEnemyProjectile(e.pos, a, 5.6, e.atk, noteColors[k % 4], 0.45);
+            }
+          } else if (e.phase === 2) {
+            e.attackCooldown = 1.5;
+            for (let k = 0; k < 10; k++) {
+              const a = (k / 10) * Math.PI * 2 + this.elapsed * 1.3;
+              this.spawnEnemyProjectile(e.pos, a, 6.2, e.atk, noteColors[k % 4], 0.45);
+            }
+          } else {
+            // Phase 3: Arena-wide Star Rain + dense rainbow note ring!
+            e.attackCooldown = 2.0;
+            for (let k = 0; k < 10; k++) {
+              const a = (k / 10) * Math.PI * 2 + this.elapsed * 1.1;
+              this.spawnEnemyProjectile(e.pos, a, 6.4, e.atk, noteColors[k % 4], 0.45);
+            }
+            const rainCount = 5;
+            for (let s = 0; s < rainCount; s++) {
+              const tx = s === 0 ? this.playerPos.x : (Math.random() - 0.5) * 20;
+              const tz = s === 0 ? this.playerPos.z : (Math.random() - 0.5) * 20;
+              const zPos = new THREE.Vector3(tx, 0.14, tz);
+              const ringMesh = new THREE.Mesh(
+                new THREE.RingGeometry(1.75, 2.25, 24),
+                new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+              );
+              ringMesh.rotation.x = -Math.PI / 2;
+              ringMesh.position.copy(zPos);
+              const starMesh = new THREE.Mesh(
+                new THREE.OctahedronGeometry(0.65, 0),
+                this.mats.candy(0xffe46b, 0xffae2e, 0.9)
+              );
+              starMesh.position.set(tx, 13.5, tz);
+              this.dynamicGroup.add(ringMesh, starMesh);
+              this.starRainZones.push({
+                ringMesh,
+                starMesh,
+                pos: zPos,
+                radius: 2.25,
+                timer: 1.35 + s * 0.12,
+                maxTimer: 1.35 + s * 0.12,
+                damage: Math.round(e.atk * 1.1),
+                exploded: false,
+              });
+            }
+          }
+          this.sound.playBubblePop();
+        }
       }
 
       // V1.1 Chromatic Variant Boss extra expanding radial ring bullet attack!
@@ -3425,13 +4926,20 @@ export class GameEngine {
         }
       }
 
+      // Keep stage enemies cleanly inside the arena radius
+      if (this.stageRuntime && e.pos.length() > 14.8) {
+        e.pos.clampLength(0, 14.8);
+      }
+
       e.pos.y = this.currentMap.groundHeightAt(e.pos.x, e.pos.z) + 0.08;
       e.mesh.position.x = e.pos.x;
       e.mesh.position.z = e.pos.z;
-      if (e.type !== 'slime') {
-        e.mesh.position.y = e.pos.y + (e.type === 'boss_whale' ? Math.sin(this.elapsed * 1.8) * 0.35 : 0);
+      if (e.type !== 'slime' && e.type !== 'caramel_slime') {
+        e.mesh.position.y = e.pos.y + (e.type === 'boss_whale' || e.type === 'boss_owl' ? Math.sin(this.elapsed * 1.8) * 0.35 : 0);
       }
-      e.mesh.rotation.y = THREE.MathUtils.damp(e.mesh.rotation.y, e.facing, 8, dt);
+      if (!(e.type === 'boss_crab' && e.invincible && e.state === 'attack')) {
+        e.mesh.rotation.y = THREE.MathUtils.damp(e.mesh.rotation.y, e.facing, 8, dt);
+      }
     }
   }
 
@@ -3442,7 +4950,8 @@ export class GameEngine {
     damage: number,
     color: number,
     radius = 0.45,
-    isSlowMoTutorial = false
+    isSlowMoTutorial = false,
+    homing = false
   ) {
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(radius, 12, 10),
@@ -3461,9 +4970,10 @@ export class GameEngine {
       vel: new THREE.Vector3(Math.sin(angle) * speed, 0, Math.cos(angle) * speed),
       radius,
       damage,
-      life: 4.0,
+      life: homing ? 3.2 : 4.0,
       fromPlayer: false,
       isSlowMoTutorial,
+      homing,
     });
   }
 
@@ -3471,6 +4981,14 @@ export class GameEngine {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.life -= dt;
+      if (p.homing && !p.fromPlayer) {
+        const desired = new THREE.Vector3(this.playerPos.x - p.pos.x, 0, this.playerPos.z - p.pos.z);
+        if (desired.lengthSq() > 0.1) {
+          const spd = p.vel.length();
+          desired.normalize().multiplyScalar(spd);
+          p.vel.lerp(desired, Math.min(1, dt * 2.1));
+        }
+      }
       p.pos.addScaledVector(p.vel, dt);
       p.mesh.position.copy(p.pos);
       if (!p.fromPlayer) {
@@ -3485,7 +5003,7 @@ export class GameEngine {
           if (p.hitIds?.has(e.id)) continue;
           if (Math.hypot(p.pos.x - e.pos.x, p.pos.z - e.pos.z) < p.radius + e.radius) {
             p.hitIds?.add(e.id);
-            this.damageEnemy(e, p.damage, true, `奶油波 ${p.damage}`);
+            this.damageEnemy(e, p.damage, true, `奶油波 ${p.damage}`, 22, false);
           }
         }
       } else {
@@ -3505,6 +5023,7 @@ export class GameEngine {
             }
           } else {
             this.hurtPlayer(p.damage, p.pos);
+            this.disposeObjectTree(p.mesh);
             this.dynamicGroup.remove(p.mesh);
             this.projectiles.splice(i, 1);
             continue;
@@ -3513,6 +5032,7 @@ export class GameEngine {
       }
 
       if (p.life <= 0) {
+        this.disposeObjectTree(p.mesh);
         this.dynamicGroup.remove(p.mesh);
         this.projectiles.splice(i, 1);
       }
@@ -3585,6 +5105,11 @@ export class GameEngine {
   private updateCrystalsAndBarriers(dt: number) {
     for (const b of this.barriers) {
       b.mesh.position.y = b.pos.y + Math.sin(this.elapsed * 3 + b.pos.x) * 0.08;
+      const motes = b.mesh.getObjectByName('starMotes');
+      if (motes) {
+        motes.rotation.y += dt * 0.95;
+        motes.rotation.x = Math.sin(this.elapsed * 1.4 + b.pos.z) * 0.22;
+      }
       if (b.hitFlash > 0) {
         b.hitFlash -= dt;
         b.mesh.scale.setScalar(1 + b.hitFlash * 1.4);
@@ -3749,8 +5274,8 @@ export class GameEngine {
     );
     this.camera.lookAt(this.cameraTarget.x, this.cameraTarget.y + 0.8, this.cameraTarget.z);
 
-    // Keep shadow camera centered around player for crisp shadows everywhere
-    this.keyLight.position.set(this.cameraTarget.x + 14, this.cameraTarget.y + 24, this.cameraTarget.z + 12);
+    // Keep shadow camera centered around player with warm upper-right raking sunlight
+    this.keyLight.position.set(this.cameraTarget.x + 18, this.cameraTarget.y + 22, this.cameraTarget.z - 10);
     this.keyLight.target.position.copy(this.cameraTarget);
   }
 
@@ -3961,12 +5486,22 @@ export class GameEngine {
           maxHp: activeBoss.maxHp,
           phase: activeBoss.phase,
           maxPhase: activeBoss.maxPhase,
+          stagger: activeBoss.stagger,
+          maxStagger: activeBoss.maxStagger,
+          stunned: activeBoss.stunTimer > 0,
+          charging: activeBoss.isChargingUlt,
+          invincible: activeBoss.invincible,
+          iceArmor: activeBoss.iceArmor,
         };
       } else {
         const meta: Record<string, { name: string; sub: string; soothe?: boolean }> = {
           boss_jelly: { name: '打嗝的巨型果冻怪', sub: '苏打草甸 · 小头目' },
           boss_bear: { name: '打呼噜的巨型松果熊', sub: '薄荷迷雾林 · 区域守护者' },
           boss_whale: { name: '失眠云朵鲸', sub: '糖霜钟楼 · 敲响共鸣水晶安抚它', soothe: true },
+          boss_crab: { name: '甜筒寄居蟹王', sub: '焦糖沙漏湾 · 引诱缩壳冲锋撞击礁石破防' },
+          boss_penguin: { name: '贪睡雪球大企鹅', sub: '草莓雪顶山 · 引近火盆或蓄力重击融化冰甲' },
+          boss_knight: { name: '过载发条骑士', sub: '可可齿轮地宫 · 小心三连冲刺与双残影' },
+          boss_owl: { name: '梦境编织者·星光猫头鹰', sub: '彩虹星糖圣殿 · 最终守关首领', soothe: true },
         };
         const m = meta[activeBoss.type] ?? { name: '梦境首领', sub: '' };
         bossInfo = {
@@ -3977,7 +5512,35 @@ export class GameEngine {
           phase: activeBoss.phase,
           maxPhase: activeBoss.maxPhase,
           isSoothingMode: m.soothe,
+          stagger: activeBoss.stagger,
+          maxStagger: activeBoss.maxStagger,
+          stunned: activeBoss.stunTimer > 0,
+          charging: activeBoss.isChargingUlt,
+          invincible: activeBoss.invincible,
+          iceArmor: activeBoss.iceArmor,
         };
+      }
+    }
+
+    // Build compact world-projected overhead HP/Stagger/Shield bars for Ch4+ elites & functional mobs
+    const enemyBars: EnemyBarOverlay[] = [];
+    if (this.screen === 'playing') {
+      for (const e of this.enemies) {
+        if (e.isBoss || e.state === 'soothed') continue;
+        if (e.maxStagger <= 0 && e.shieldHp <= 0 && !e.isElite) continue;
+        const p = this.projectToScreen(_v3.set(e.pos.x, e.pos.y + 2.35, e.pos.z));
+        if (!p.visible) continue;
+        enemyBars.push({
+          id: e.id,
+          x: p.x,
+          y: p.y,
+          hpRatio: Math.max(0, e.hp / Math.max(1, e.maxHp)),
+          staggerRatio: e.maxStagger > 0 ? Math.max(0, e.stagger / e.maxStagger) : undefined,
+          shieldRatio: e.maxShieldHp > 0 ? Math.max(0, e.shieldHp / e.maxShieldHp) : undefined,
+          stunned: e.stunTimer > 0,
+          charging: e.isChargingUlt,
+          isElite: Boolean(e.isElite),
+        });
       }
     }
 
@@ -3991,6 +5554,7 @@ export class GameEngine {
 
     const qText = QUEST_TEXT[this.save.questNode];
     const dashCdMax = this.save.dashUpgraded ? 0.65 : 1.0;
+    const maxDashCharges = this.save.unlockedSkills.includes('double_dash') ? 2 : 1;
     const skill1CdMax = Math.max(1.1, 4.2 * Math.pow(0.75, this.getBlessingCount('ww_cdr')));
 
     let promptLabel: string | null = null;
@@ -4001,13 +5565,38 @@ export class GameEngine {
       else if (nearest.kind === 'jukebox') promptLabel = '八音盒点歌台';
     }
 
+    let activeStageHud: ActiveStageHudState | null = null;
+    if (this.stageRuntime) {
+      const cfg = this.stageRuntime.config;
+      const tideCountdown = Math.max(0, Math.ceil(15 - (this.stageRuntime.tidePhase % 15)));
+      activeStageHud = {
+        stageId: cfg.id,
+        chapter: cfg.chapter,
+        title: cfg.title,
+        theme: cfg.theme,
+        waveIndex: this.stageRuntime.waveIndex,
+        totalWaves: cfg.waves.length + (cfg.bossId ? 1 : 0),
+        elapsedSeconds: Math.floor(this.stageRuntime.elapsed),
+        maxSeconds: cfg.starConditions.maxSeconds,
+        mechanics: [...cfg.mechanics],
+        tideHigh: this.stageRuntime.tideHigh,
+        tideCountdown,
+        auroraMode: this.stageRuntime.auroraMode === 'none' ? 'normal' : this.stageRuntime.auroraMode,
+      };
+    }
+
+    const activeThemeMeta = this.stageRuntime ? getChapterThemeMeta(this.stageRuntime.config.theme) : null;
+    const activeThemeName = activeThemeMeta ? activeThemeMeta.name : CHAPTER_INFO[this.save.chapter].name;
+
     return {
       screen: this.screen,
       chapter: this.save.chapter,
-      chapterName: CHAPTER_INFO[this.save.chapter].name,
+      chapterName: activeThemeName,
       questNode: this.save.questNode,
-      questTitle: qText.title,
-      questObjective: qText.objective,
+      questTitle: this.stageRuntime ? `${this.stageRuntime.config.id} · ${this.stageRuntime.config.title}` : qText.title,
+      questObjective: this.stageRuntime
+        ? activeThemeMeta?.subtitle ?? this.stageRuntime.config.title
+        : qText.objective,
       level: this.save.level,
       exp: this.save.exp,
       expToNext: expRequiredForLevel(this.save.level),
@@ -4038,10 +5627,18 @@ export class GameEngine {
       skill2Unlocked: this.save.level >= 4,
       skill1Highlight: this.save.questNode === 'Q1_05',
       comboStep: this.comboStep,
-      dashCooldownRatio: Math.min(1, this.dashCooldown / dashCdMax),
+      dashCooldownRatio: this.dashCharges > 0 ? 0 : Math.min(1, this.dashRechargeTimer / dashCdMax),
+      dashCharges: this.dashCharges,
+      maxDashCharges,
+      chargeRatio: this.attackKeyHeld && this.save.unlockedSkills.includes('charged_heavy')
+        ? Math.min(1, this.attackHoldTime / 0.55)
+        : 0,
+      coldMeter: Math.round(this.coldMeter),
+      isChilled: this.isChilled,
       skill1CooldownRatio: Math.min(1, this.skill1Cooldown / skill1CdMax),
       skill2CooldownRatio: Math.min(1, this.skill2Cooldown / 7.5),
       boss: bossInfo,
+      enemyBars,
       dialogue: this.activeDialogue ? { lines: this.activeDialogue.lines, index: this.activeDialogue.index } : null,
       activePrompt: promptLabel ? { key: 'E', label: promptLabel } : null,
       bannerToast: this.bannerToast
@@ -4067,6 +5664,11 @@ export class GameEngine {
       muted: this.save.muted,
       canSwitchChapters: unlockedChapters.length > 1,
       unlockedChapters,
+      unlockedStage: this.save.unlockedStage,
+      stageStars: { ...this.save.stageStars },
+      unlockedSkills: [...this.save.unlockedSkills],
+      activeStage: activeStageHud,
+      stageClearSummary: this.stageClearSummary ? { ...this.stageClearSummary } : null,
       projectedLabels: this.buildProjectedLabels(),
       hasSaveData: this.hasExistingSave(),
     };
@@ -4152,8 +5754,13 @@ export class GameEngine {
 
     this.heldKeys.add(e.code);
     if (!e.repeat) {
-      if (e.code === 'KeyJ') this.bufferedAttack = 0.16;
-      else if (e.code === 'KeyK') this.bufferedDash = 0.16;
+      if (e.code === 'KeyJ') {
+        if (this.save.unlockedSkills.includes('charged_heavy')) {
+          this.setAttackHolding(true);
+        } else {
+          this.bufferedAttack = 0.16;
+        }
+      } else if (e.code === 'KeyK') this.bufferedDash = 0.16;
       else if (e.code === 'KeyL') this.tryWhirlwindSlash();
       else if (e.code === 'KeyU' || e.code === 'Space') this.tryStarlightCall();
       else if (e.code === 'KeyE') this.tryInteract();
@@ -4162,20 +5769,26 @@ export class GameEngine {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.heldKeys.delete(e.code);
+    if (e.code === 'KeyJ' && this.attackKeyHeld) {
+      this.setAttackHolding(false);
+    }
   };
 
   private onWindowBlur = () => {
     this.heldKeys.clear();
     this.virtualMove.set(0, 0);
+    this.attackKeyHeld = false;
+    this.attackHoldTime = 0;
   };
 
   private onResize = () => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    const pr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(pr);
   };
 
   private onContextLost = (e: Event) => {

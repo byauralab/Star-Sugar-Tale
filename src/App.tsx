@@ -10,11 +10,13 @@ import {
   TownDecorModal,
   TrueEndingPostcardModal,
 } from './components/V1Modals';
+import { StageClearModal, WorldMapModal } from './components/WorldMapModal';
 import { GameEngine } from './game/GameEngine';
 import { ChapterId, HatId, HudSnapshot, WeaponId } from './game/types';
 
 type ActiveModalType =
   | 'none'
+  | 'worldmap'
   | 'wardrobe'
   | 'forge'
   | 'victory'
@@ -69,6 +71,12 @@ export default function App() {
     engineRef.current?.startDreamTower();
   };
 
+  const handleStartStage = (stageId: string) => {
+    setActiveModal('none');
+    engineRef.current?.setPaused(false);
+    engineRef.current?.loadStage(stageId);
+  };
+
   return (
     <div className="relative w-screen h-[100dvh] overflow-hidden bg-[#f7ebd2]">
       {/* Isolated WebGL canvas mount so React HUD updates never tear down or re-render Three.js */}
@@ -87,7 +95,9 @@ export default function App() {
           hud={hud}
           onAdvanceDialogue={() => engineRef.current?.advanceDialogue()}
           onAction={(act) => engineRef.current?.triggerAction(act)}
+          onAttackHold={(holding) => engineRef.current?.setAttackHolding(holding)}
           onJoystick={(x, y) => engineRef.current?.setVirtualJoystick(x, y)}
+          onOpenWorldMap={() => setActiveModal('worldmap')}
           onOpenWardrobe={() => setActiveModal('wardrobe')}
           onOpenDecor={() => setActiveModal('decor')}
           onOpenJukebox={() => setActiveModal('jukebox')}
@@ -107,9 +117,17 @@ export default function App() {
             engineRef.current?.returnToTitle();
           }}
           onToggleMute={() => engineRef.current?.toggleMute()}
+          onOpenWorldMap={() => {
+            engineRef.current?.setPaused(false);
+            setActiveModal('worldmap');
+          }}
           onOpenDecor={() => {
             engineRef.current?.setPaused(false);
             setActiveModal('decor');
+          }}
+          onExitStage={() => {
+            engineRef.current?.setPaused(false);
+            engineRef.current?.exitStageToPlaza();
           }}
           onExitTower={() => {
             engineRef.current?.setPaused(false);
@@ -118,6 +136,30 @@ export default function App() {
           onDevUnlock={() => {
             engineRef.current?.toggleDevUnlock();
             engineRef.current?.setPaused(false);
+          }}
+        />
+      )}
+
+      {/* 21-Stage Adventure World Map */}
+      {hud && activeModal === 'worldmap' && (
+        <WorldMapModal
+          hud={hud}
+          onSelectStage={handleStartStage}
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {/* 21-Stage 3-Star Victory Evaluation Card */}
+      {hud && hud.screen === 'playing' && hud.stageClearSummary && activeModal === 'none' && (
+        <StageClearModal
+          hud={hud}
+          onNextStage={(nextId) => handleStartStage(nextId)}
+          onOpenWorldMap={() => {
+            engineRef.current?.dismissStageClear();
+            setActiveModal('worldmap');
+          }}
+          onReturnPlaza={() => {
+            engineRef.current?.exitStageToPlaza();
           }}
         />
       )}
@@ -221,4 +263,5 @@ export default function App() {
     </div>
   );
 }
+
 

@@ -1,4 +1,4 @@
-import { Check, Flame, Gift, Hammer, Home, Lock, Shield, Sparkles, Wrench, X } from 'lucide-react';
+import { Check, Flame, Gift, Hammer, Home, Lock, Map, Shield, Sparkles, Wrench, X } from 'lucide-react';
 import React, { useState } from 'react';
 import { BADGES, BESTIARY, HATS, TRAILS, WEAPON_SKINS, WEAPONS } from '../game/storyData';
 import { BadgeId, HatId, HudSnapshot, TrailId, WeaponId, WeaponSkinId } from '../game/types';
@@ -535,7 +535,9 @@ interface PauseModalProps {
   onResume: () => void;
   onReturnTitle: () => void;
   onToggleMute: () => void;
+  onOpenWorldMap: () => void;
   onOpenDecor: () => void;
+  onExitStage: () => void;
   onExitTower: () => void;
   onDevUnlock: () => void;
 }
@@ -545,7 +547,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onResume,
   onReturnTitle,
   onToggleMute,
+  onOpenWorldMap,
   onOpenDecor,
+  onExitStage,
   onExitTower,
   onDevUnlock,
 }) => (
@@ -556,8 +560,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
       <div className="mt-4 bg-[#faf1e6] rounded-2xl p-3 text-left text-xs text-[#694a39] space-y-1 border border-[#f2dfd0]">
         <div>WASD / 摇杆：斜45°自由移动</div>
-        <div>J：三段轻重连击（内置自动软锁敌）</div>
-        <div>K：无敌帧冲刺闪避</div>
+        <div>J：三段连击 / 长按 J 蓄力重击（4-3解锁破盾）</div>
+        <div>K：无敌帧冲刺 / 连按 K 二段冲刺（6-1解锁）</div>
         <div>L / U：星糖旋风斩 / 星光召唤</div>
         <div>E：与 NPC、扭蛋机、八音盒点歌台及传送门交互</div>
       </div>
@@ -571,7 +575,27 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           继续冒险
         </button>
 
-        {hud.chapter === 'meadow' && !hud.tower.active && (
+        {!hud.tower.active && (
+          <button
+            type="button"
+            onClick={onOpenWorldMap}
+            className="clay-surface text-[#5c3d2e] font-bold py-2.5 rounded-2xl hover:bg-white flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Map className="w-4 h-4 text-[#d15c7c]" /> 21 关冒险大地图
+          </button>
+        )}
+
+        {hud.activeStage && (
+          <button
+            type="button"
+            onClick={onExitStage}
+            className="clay-surface text-[#c75272] font-bold py-2.5 rounded-2xl hover:bg-white cursor-pointer"
+          >
+            退出当前关卡 · 返回八音盒广场
+          </button>
+        )}
+
+        {hud.chapter === 'meadow' && !hud.tower.active && !hud.activeStage && (
           <button
             type="button"
             onClick={onOpenDecor}
@@ -605,7 +629,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           className="bg-[#fff3d6] border border-[#ebd08c] text-[#855814] font-bold text-xs py-2.5 px-3 rounded-2xl hover:bg-[#fceac0] flex items-center justify-center gap-1.5 cursor-pointer"
         >
           <Wrench className="w-3.5 h-3.5" />
-          {hud.devUnlockAll ? '开发者测试模式已开启（再补给资源）' : '开发者测试解锁（梦境塔/星糖工坊+补给）'}
+          {hud.devUnlockAll ? '开发者测试模式已开启（再补给资源）' : '开发者测试解锁（全21关/双技能/梦境塔）'}
         </button>
 
         <button
